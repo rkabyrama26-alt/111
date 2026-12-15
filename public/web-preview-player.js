@@ -73,13 +73,15 @@
     return 'native';
   }
 
-  function toProxyUrl(rawUrl) {
+  function toProxyUrl(rawUrl, bypassProxy) {
     const trimmed = stripPipe(rawUrl);
     if (!trimmed) return '';
     if (trimmed.startsWith('/api/proxy?')) return trimmed;
     const basePart = trimmed.split('|')[0].trim();
-    if (/^http:\/\//i.test(basePart) || /^https?:\/\/305bo\.xgek\.codes/i.test(basePart)) {
-      return '/api/proxy?url=' + encodeURIComponent(trimmed);
+    if (!bypassProxy && window.__hasBackendProxy === true) {
+      if (/^http:\/\//i.test(basePart) || /^https?:\/\/305bo\.xgek\.codes/i.test(basePart)) {
+        return '/api/proxy?url=' + encodeURIComponent(trimmed);
+      }
     }
     return basePart;
   }
@@ -133,6 +135,7 @@
     let currentLevel = -1;
     let currentVolume = 1;
     let currentStretched = false;
+    let triedDirect = false;
     let triedAlt = false;
     let triedNativeFallback = false;
     let sessionSeq = 0;
@@ -162,6 +165,11 @@
     }
 
     function tryNextFallback(targetUrl) {
+      if (!triedDirect && window.__hasBackendProxy === true) {
+        triedDirect = true;
+        startPlayback(targetUrl, true, undefined, true);
+        return true;
+      }
       const alt = alternateXtreamUrl(targetUrl);
       if (!triedAlt && alt) {
         triedAlt = true;
@@ -185,21 +193,25 @@
       }
     });
 
-    async function startPlayback(targetUrl, isRetryAlt, forceMode) {
+    async function startPlayback(targetUrl, isRetryAlt, forceMode, bypassProxy) {
       const seq = ++sessionSeq;
       currentUrl = stripPipe(targetUrl);
       if (!isRetryAlt) {
+        triedDirect = false;
         triedAlt = false;
         triedNativeFallback = false;
       }
       currentLevel = -1;
       cleanupEngines();
 
+      if (typeof window.__ensureBackendProxy === 'function') {
+        try { await window.__ensureBackendProxy(); } catch (e) {}
+      }
       await ensurePreviewLibs();
       if (destroyed || seq !== sessionSeq) return;
 
       const kind = forceMode || (preferredEngine === 'exoplayer' ? 'hls-or-native' : detectKind(currentUrl));
-      const proxied = toProxyUrl(currentUrl);
+      const proxied = toProxyUrl(currentUrl, bypassProxy);
 
       if (kind !== 'native' && (kind === 'hls' || kind === 'hls-or-native') && detectKind(currentUrl) !== 'ts') {
         if (typeof window.Hls === 'function' && window.Hls.isSupported()) {

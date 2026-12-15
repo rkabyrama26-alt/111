@@ -2770,10 +2770,70 @@
       (typeof window.AndroidPlayer.playInline === 'function' || typeof window.AndroidPlayer.openPlayer === 'function');
   }
 
+  function isStaticHosting() {
+    if (typeof window === 'undefined' || !window.location) return true;
+    const h = (window.location.hostname || '').toLowerCase();
+    const p = (window.location.protocol || '').toLowerCase();
+    if (p === 'file:' || p === 'content:' || p === 'capacitor:' || p === 'ionic:') return true;
+    if (
+      h === 'github.io' || h.endsWith('.github.io') ||
+      h.endsWith('.pages.dev') || h.endsWith('.netlify.app') ||
+      h.endsWith('.vercel.app') || h.endsWith('.firebaseapp.com') ||
+      h.endsWith('.web.app') || h.endsWith('.surge.sh')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  let __backendProxyProbePromise = null;
+  if (typeof window !== 'undefined' && typeof window.__hasBackendProxy === 'undefined') {
+    window.__hasBackendProxy = (hasNativeAndroidBridge() || isStaticHosting()) ? false : null;
+  }
+
+  function ensureBackendProxyCheck() {
+    if (typeof window === 'undefined') return Promise.resolve(false);
+    if (hasNativeAndroidBridge() || isStaticHosting()) {
+      window.__hasBackendProxy = false;
+      return Promise.resolve(false);
+    }
+    if (typeof window.__hasBackendProxy === 'boolean') {
+      return Promise.resolve(window.__hasBackendProxy);
+    }
+    if (__backendProxyProbePromise) return __backendProxyProbePromise;
+    __backendProxyProbePromise = (async () => {
+      const endpoints = ['/api/health', './api/health'];
+      for (const ep of endpoints) {
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 1800) : null;
+        try {
+          const res = await fetch(ep, ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' });
+          if (timer) clearTimeout(timer);
+          if (res.ok) {
+            const json = await res.json().catch(() => null);
+            if (json && json.ok === true) {
+              window.__hasBackendProxy = true;
+              return true;
+            }
+          }
+        } catch (e) {
+          if (timer) clearTimeout(timer);
+        }
+      }
+      window.__hasBackendProxy = false;
+      return false;
+    })();
+    return __backendProxyProbePromise;
+  }
+  if (typeof window !== 'undefined') {
+    window.__ensureBackendProxy = ensureBackendProxyCheck;
+  }
+
   function shouldUseWebProxy() {
     if (typeof window === 'undefined') return false;
-    if (hasNativeAndroidBridge()) return false;
-    return location.protocol === 'http:' || location.protocol === 'https:';
+    if (hasNativeAndroidBridge() || isStaticHosting()) return false;
+    if (window.__hasBackendProxy === false) return false;
+    return (location.protocol === 'http:' || location.protocol === 'https:') && window.__hasBackendProxy === true;
   }
 
   function proxifyUrl(rawUrl) {
@@ -2791,6 +2851,7 @@
   async function smartFetchJson(rawUrl, timeoutMs) {
     const ms = timeoutMs || 35000;
     const cleanUrl = (typeof rawUrl === 'string' ? rawUrl : '').trim();
+    await ensureBackendProxyCheck();
     const proxied = proxifyUrl(cleanUrl);
     const candidates = proxied && proxied !== cleanUrl
       ? [proxied, cleanUrl, proxied]
@@ -2799,16 +2860,18 @@
     for (let attempt = 0; attempt < candidates.length; attempt++) {
       const target = candidates[attempt];
       if (!target) continue;
-      if (typeof window !== 'undefined' && window.location && window.location.protocol === 'https:' && /^http:\/\//i.test(target) && attempt > 0) {
-        // Browsers may block http:// fetch on https:// pages via mixed-content, still try safely inside catch
-      }
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
       try {
         const opts = ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' };
         const res = await fetch(target, opts);
         if (timer) clearTimeout(timer);
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        if (!res.ok) {
+          if (target.startsWith('/api/proxy') && (res.status === 404 || res.status === 405 || res.status === 501)) {
+            window.__hasBackendProxy = false;
+          }
+          throw new Error('HTTP ' + res.status);
+        }
         return await res.json();
       } catch (e) {
         if (timer) clearTimeout(timer);
@@ -4372,14 +4435,21 @@
         return Promise.resolve(window.__WebPreviewPlayer);
       }
       if (window.__webPreviewPromise) return window.__webPreviewPromise;
-      window.__webPreviewPromise = new Promise((resolve) => {
-        const s = document.createElement('script');
-        s.src = '/web-preview-player.js';
-        s.async = true;
-        s.onload = () => resolve(window.__WebPreviewPlayer || null);
-        s.onerror = () => resolve(null);
-        document.head.appendChild(s);
-      });
+      const scriptCandidates = ['./web-preview-player.js', './public/web-preview-player.js', '/web-preview-player.js'];
+      window.__webPreviewPromise = (async () => {
+        for (const src of scriptCandidates) {
+          const ok = await new Promise((resolve) => {
+            const s = document.createElement('script');
+            s.src = src;
+            s.async = true;
+            s.onload = () => resolve(!!(window.__WebPreviewPlayer && typeof window.__WebPreviewPlayer.attachStream === 'function'));
+            s.onerror = () => resolve(false);
+            document.head.appendChild(s);
+          });
+          if (ok) return window.__WebPreviewPlayer;
+        }
+        return null;
+      })();
       return window.__webPreviewPromise;
     }
 

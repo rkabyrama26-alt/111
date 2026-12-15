@@ -186,6 +186,7 @@ function attachApiProxyMiddleware(middlewares: ViteDevServer['middlewares']): vo
 
 export default defineConfig(() => {
   return {
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
