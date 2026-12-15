@@ -375,7 +375,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun showInlineOverlayTemporarily() {
         inlineOverlay.visibility = View.VISIBLE
-        inlineOverlay.bringToFront()
         inlineOverlay.removeCallbacks(hideOverlayRunnable)
         inlineOverlay.removeCallbacks(progressUpdater)
         if (!inlineIsLive) {
@@ -623,10 +622,12 @@ class MainActivity : AppCompatActivity() {
             }
             FastPlayerEngine.RecoveryAction.FATAL -> {
                 waitingForNetworkRestore = true
+                inlineOverlay.visibility = View.GONE
                 inlineLoadingGroup.visibility = View.GONE
                 inlineStatusText.visibility = View.GONE
                 inlineErrorText.text = "تعذّر تشغيل البث"
                 inlineErrorOverlay.visibility = View.VISIBLE
+                inlineErrorOverlay.bringToFront()
                 webView.evaluateJavascript("window.__onNativePlayerError && window.__onNativePlayerError();", null)
             }
         }

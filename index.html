@@ -10,8 +10,6 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@500;700;900&display=swap">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@500;700;900&display=swap">
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js" defer></script>
 <style>
   * {
     margin: 0;
@@ -2774,18 +2772,7 @@
     if (window.AndroidPlayer && typeof window.AndroidPlayer.openPlayer === 'function') {
       try {
         window.AndroidPlayer.openPlayer(finalUrl, streamTitle, !!isLive);
-        return;
       } catch (e) {}
-    }
-
-    if (isLive) {
-      const player = document.getElementById('player');
-      if (player) {
-        if (chStreamHandle) chStreamHandle.switch(finalUrl, { title: streamTitle, muted: false });
-        else chStreamHandle = attachStream(player, finalUrl, { live: true, title: streamTitle, muted: false });
-      }
-    } else {
-      openVodPlayer(finalUrl, streamTitle, '');
     }
   }
 
@@ -4165,11 +4152,6 @@
     let currentLevel = -1;
     let currentStretched = false;
 
-    let videoEl = null;
-    let hlsInst = null;
-    let mpegtsInst = null;
-    let triedAltWebFormat = false;
-
     function measureBounds() {
       if (!hostEl || !hostEl.getBoundingClientRect) return { x: 0, y: 0, width: 0, height: 0 };
       if (hostEl.offsetParent === null) return { x: 0, y: 0, width: 0, height: 0 };
@@ -4191,6 +4173,30 @@
       }
     }
 
+    function renderFallbackLauncher() {
+      if (hostEl && hostEl.classList) {
+        hostEl.classList.remove('native-active-mode');
+        hostEl.classList.add('native-fallback-mode');
+      }
+      if (!hostNode) return;
+      hostNode.innerHTML = '';
+      const card = document.createElement('div');
+      card.className = 'native-fallback-card';
+      card.setAttribute('dir', 'rtl');
+
+      const titleEl = document.createElement('div');
+      titleEl.className = 'native-fallback-title';
+      titleEl.textContent = currentTitle;
+
+      const hint = document.createElement('div');
+      hint.className = 'native-fallback-hint';
+      hint.textContent = 'يعمل التشغيل عبر مشغل أندرويد الأصلي المدمج (Google ExoPlayer / AndroidX Media3) داخل حزمة التطبيق android-player.';
+
+      card.appendChild(titleEl);
+      card.appendChild(hint);
+      hostNode.appendChild(card);
+    }
+
     let resizeObserver = null;
     if (androidBridge && hostEl) {
       if (typeof ResizeObserver === 'function') {
@@ -4201,182 +4207,13 @@
       window.addEventListener('orientationchange', syncInlineBounds);
     }
 
-    function bindNativeCallbacks() {
+    function bindCallbacks() {
       window.__onNativePlayerReady = () => {
         if (!destroyed && opts.onReady) opts.onReady();
       };
       window.__onNativePlayerError = () => {
         if (!destroyed && opts.onError) opts.onError();
       };
-    }
-
-    function destroyWebEngines() {
-      if (hlsInst) {
-        try { hlsInst.destroy(); } catch (e) {}
-        hlsInst = null;
-      }
-      if (mpegtsInst) {
-        try { mpegtsInst.pause(); mpegtsInst.unload(); mpegtsInst.detachMediaElement(); mpegtsInst.destroy(); } catch (e) {}
-        mpegtsInst = null;
-      }
-      if (videoEl) {
-        try { videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); } catch (e) {}
-      }
-    }
-
-    function buildAltXtreamWebUrl(raw) {
-      const clean = String(raw || '').split('|')[0].trim();
-      const qIdx = clean.indexOf('?');
-      const path = qIdx >= 0 ? clean.slice(0, qIdx) : clean;
-      const query = qIdx >= 0 ? clean.slice(qIdx) : '';
-      if (/\.m3u8$/i.test(path)) return path.slice(0, -5) + '.ts' + query;
-      if (/\.ts$/i.test(path) && /\/live\//i.test(path)) return path.slice(0, -3) + '.m3u8' + query;
-      return null;
-    }
-
-    function ensureVideoElement() {
-      if (!hostNode) return null;
-      if (!videoEl || videoEl.parentElement !== hostNode) {
-        hostNode.innerHTML = '';
-        videoEl = document.createElement('video');
-        videoEl.setAttribute('playsinline', '');
-        videoEl.setAttribute('webkit-playsinline', '');
-        videoEl.preload = 'auto';
-        videoEl.controls = false;
-        hostNode.appendChild(videoEl);
-
-        videoEl.addEventListener('canplay', () => {
-          if (!destroyed && opts.onReady) opts.onReady();
-        });
-        videoEl.addEventListener('playing', () => {
-          currentPaused = false;
-          if (!destroyed && opts.onReady) opts.onReady();
-          if (!destroyed && opts.onVideoEvent) opts.onVideoEvent('playing');
-        });
-        videoEl.addEventListener('pause', () => {
-          currentPaused = true;
-          if (!destroyed && opts.onVideoEvent) opts.onVideoEvent('pause');
-        });
-        videoEl.addEventListener('waiting', () => {
-          if (!destroyed && opts.onVideoEvent) opts.onVideoEvent('waiting');
-        });
-        videoEl.addEventListener('timeupdate', () => {
-          if (!destroyed && opts.onVideoEvent) opts.onVideoEvent('timeupdate');
-        });
-        videoEl.addEventListener('progress', () => {
-          if (!destroyed && opts.onVideoEvent) opts.onVideoEvent('progress');
-        });
-        videoEl.addEventListener('loadedmetadata', () => {
-          if (!destroyed && opts.onVideoEvent) opts.onVideoEvent('loadedmetadata');
-        });
-        videoEl.addEventListener('ended', () => {
-          currentPaused = true;
-          if (!destroyed && opts.onVideoEvent) opts.onVideoEvent('ended');
-        });
-      }
-      videoEl.classList.toggle('stretch', currentStretched);
-      videoEl.muted = currentMuted;
-      videoEl.volume = currentVolume;
-      return videoEl;
-    }
-
-    function startWebPlayback(targetUrl, isFallbackRetry) {
-      if (destroyed) return;
-      if (hostEl && hostEl.classList) {
-        hostEl.classList.remove('native-fallback-mode');
-        hostEl.classList.remove('native-active-mode');
-      }
-      destroyWebEngines();
-
-      const video = ensureVideoElement();
-      if (!video) return;
-
-      const baseOnly = String(targetUrl || '').split('|')[0].trim();
-      const lower = baseOnly.toLowerCase().split('?')[0];
-      const streamUrl = proxifyUrl(targetUrl);
-
-      const handleWebFailure = () => {
-        if (destroyed) return;
-        if (!triedAltWebFormat && !isFallbackRetry) {
-          const alt = buildAltXtreamWebUrl(targetUrl);
-          if (alt) {
-            triedAltWebFormat = true;
-            startWebPlayback(alt, true);
-            return;
-          }
-        }
-        if (opts.onError) opts.onError();
-      };
-
-      const isHls = lower.endsWith('.m3u8') || lower.endsWith('.m3u') || lower.includes('/hls/');
-      const isTsOrFlv = lower.endsWith('.ts') || lower.endsWith('.flv');
-
-      if (isHls && window.Hls && window.Hls.isSupported()) {
-        const h = new window.Hls({
-          enableWorker: true,
-          lowLatencyMode: false,
-          backBufferLength: 30,
-          maxBufferLength: 30,
-          maxMaxBufferLength: 60,
-          manifestLoadingTimeOut: 15000,
-          levelLoadingTimeOut: 15000,
-          fragLoadingTimeOut: 20000
-        });
-        hlsInst = h;
-        hls = h;
-        h.loadSource(streamUrl);
-        h.attachMedia(video);
-        h.on(window.Hls.Events.MANIFEST_PARSED, () => {
-          if (destroyed) return;
-          video.play().catch(() => {
-            if (!video.muted) {
-              video.muted = true;
-              currentMuted = true;
-              video.play().catch(() => {});
-            }
-          });
-          if (opts.onReady) opts.onReady();
-        });
-        h.on(window.Hls.Events.ERROR, (_ev, data) => {
-          if (destroyed || !data || !data.fatal) return;
-          if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-            try { h.recoverMediaError(); return; } catch (e) {}
-          }
-          handleWebFailure();
-        });
-        return;
-      }
-
-      if (isTsOrFlv && window.mpegts && window.mpegts.isSupported()) {
-        const type = lower.endsWith('.flv') ? 'flv' : 'mpegts';
-        const mp = window.mpegts.createPlayer(
-          { type, isLive: live, url: streamUrl },
-          { enableWorker: false, enableStashBuffer: true, stashInitialSize: 256, liveBufferLatencyChasing: false }
-        );
-        mpegtsInst = mp;
-        mp.attachMediaElement(video);
-        mp.load();
-        mp.on(window.mpegts.Events.ERROR, () => handleWebFailure());
-        const p = mp.play();
-        if (p && typeof p.catch === 'function') {
-          p.catch(() => {
-            video.muted = true;
-            currentMuted = true;
-            video.play().catch(() => {});
-          });
-        }
-        return;
-      }
-
-      video.onerror = () => handleWebFailure();
-      video.src = streamUrl;
-      video.play().catch(() => {
-        if (!video.muted) {
-          video.muted = true;
-          currentMuted = true;
-          video.play().catch(() => {});
-        }
-      });
     }
 
     function startPlayback(targetUrl) {
@@ -4387,10 +4224,9 @@
       }
       currentPaused = false;
       currentLevel = -1;
-      triedAltWebFormat = false;
+      bindCallbacks();
 
       if (androidBridge) {
-        bindNativeCallbacks();
         if (hostEl && hostEl.classList) {
           hostEl.classList.remove('native-fallback-mode');
           hostEl.classList.add('native-active-mode');
@@ -4419,10 +4255,17 @@
       if (window.AndroidPlayer && typeof window.AndroidPlayer.openPlayer === 'function') {
         try {
           window.AndroidPlayer.openPlayer(currentUrl, currentTitle, live);
+          queueMicrotask(() => {
+            if (!destroyed && opts.onReady) opts.onReady();
+          });
+          return;
         } catch (e) {}
       }
 
-      startWebPlayback(currentUrl, false);
+      renderFallbackLauncher();
+      queueMicrotask(() => {
+        if (!destroyed && opts.onReady) opts.onReady();
+      });
     }
 
     startPlayback(url);
@@ -4433,7 +4276,6 @@
         if (resizeObserver) { try { resizeObserver.disconnect(); } catch(e){} resizeObserver = null; }
         window.removeEventListener('resize', syncInlineBounds);
         window.removeEventListener('orientationchange', syncInlineBounds);
-        destroyWebEngines();
         if (hostEl && hostEl.classList) {
           hostEl.classList.remove('native-fallback-mode');
           hostEl.classList.remove('native-active-mode');
@@ -4446,86 +4288,47 @@
         }
       },
       levels: () => {
-        if (androidBridge && typeof androidBridge.getQualities === 'function') {
-          try {
-            const parsed = JSON.parse(androidBridge.getQualities() || '[]');
-            return Array.isArray(parsed) ? parsed : [];
-          } catch(e) { return []; }
-        }
-        if (hlsInst && Array.isArray(hlsInst.levels)) {
-          return hlsInst.levels.map((lv) => ({ height: lv.height || 0, bitrate: lv.bitrate || 0 }));
-        }
-        return [];
+        if (!androidBridge || typeof androidBridge.getQualities !== 'function') return [];
+        try {
+          const parsed = JSON.parse(androidBridge.getQualities() || '[]');
+          return Array.isArray(parsed) ? parsed : [];
+        } catch(e) { return []; }
       },
       setLevel: (i) => {
         currentLevel = i;
         if (androidBridge && typeof androidBridge.setQuality === 'function') {
           androidBridge.setQuality(i);
-        } else if (hlsInst) {
-          hlsInst.currentLevel = i;
         }
       },
       getLevel: () => currentLevel,
       pause: () => {
         currentPaused = true;
         if (androidBridge && typeof androidBridge.pauseInline === 'function') androidBridge.pauseInline();
-        else if (videoEl) videoEl.pause();
       },
       resume: () => {
         currentPaused = false;
         if (androidBridge && typeof androidBridge.resumeInline === 'function') androidBridge.resumeInline();
-        else if (videoEl) videoEl.play().catch(() => {});
       },
-      isPaused: () => {
-        if (!androidBridge && videoEl) return videoEl.paused;
-        return currentPaused;
-      },
+      isPaused: () => currentPaused,
       setMuted: (muted) => {
         currentMuted = !!muted;
         if (androidBridge && typeof androidBridge.setMuted === 'function') androidBridge.setMuted(currentMuted);
-        else if (videoEl) videoEl.muted = currentMuted;
       },
-      isMuted: () => {
-        if (!androidBridge && videoEl) return videoEl.muted;
-        return currentMuted;
-      },
+      isMuted: () => currentMuted,
       setVolume: (vol) => {
         const v = Math.max(0, Math.min(1, Number(vol) || 0));
         currentVolume = v;
         currentMuted = (v === 0);
         if (androidBridge && typeof androidBridge.setVolume === 'function') androidBridge.setVolume(v);
-        else if (videoEl) {
-          videoEl.volume = v;
-          videoEl.muted = currentMuted;
-        }
       },
-      getVolume: () => {
-        if (!androidBridge && videoEl) return videoEl.volume;
-        return currentVolume;
-      },
+      getVolume: () => currentVolume,
       seekBy: (deltaMs) => {
         if (live) return;
-        if (androidBridge && typeof androidBridge.seekBy === 'function') {
-          androidBridge.seekBy(Math.round(deltaMs));
-        } else if (videoEl && isFinite(videoEl.duration)) {
-          videoEl.currentTime = Math.max(0, Math.min(videoEl.duration, (videoEl.currentTime || 0) + (deltaMs / 1000)));
-        }
-      },
-      seekToRatio: (ratio) => {
-        if (live || androidBridge || !videoEl || !isFinite(videoEl.duration) || videoEl.duration <= 0) return;
-        const r = Math.max(0, Math.min(1, Number(ratio) || 0));
-        videoEl.currentTime = r * videoEl.duration;
-      },
-      getCurrentTime: () => (!androidBridge && videoEl) ? (videoEl.currentTime || 0) : 0,
-      getDuration: () => (!androidBridge && videoEl && isFinite(videoEl.duration)) ? videoEl.duration : 0,
-      getBufferedEnd: () => {
-        if (androidBridge || !videoEl || !videoEl.buffered || !videoEl.buffered.length) return 0;
-        try { return videoEl.buffered.end(videoEl.buffered.length - 1); } catch (e) { return 0; }
+        if (androidBridge && typeof androidBridge.seekBy === 'function') androidBridge.seekBy(Math.round(deltaMs));
       },
       toggleStretch: (stretched) => {
         currentStretched = !!stretched;
         if (androidBridge && typeof androidBridge.toggleStretch === 'function') androidBridge.toggleStretch(currentStretched);
-        else if (videoEl) videoEl.classList.toggle('stretch', currentStretched);
       },
       openFullscreen: () => {
         if (androidBridge && typeof androidBridge.openPlayer === 'function') {
@@ -4533,6 +4336,7 @@
           androidBridge.openPlayer(currentUrl, currentTitle, live);
           return true;
         }
+        playStream(currentUrl, currentTitle, live);
         return false;
       },
       retry: () => {
@@ -4548,7 +4352,6 @@
         if (newOpts.title) currentTitle = newOpts.title;
         if (newOpts.onReady) opts.onReady = newOpts.onReady;
         if (newOpts.onError) opts.onError = newOpts.onError;
-        if (newOpts.onVideoEvent) opts.onVideoEvent = newOpts.onVideoEvent;
         if (newOpts.muted !== undefined) currentMuted = !!newOpts.muted;
         startPlayback(newUrl);
       }
