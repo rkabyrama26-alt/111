@@ -2763,6 +2763,26 @@
     return trimmed;
   }
 
+  async function smartFetchJson(rawUrl, timeoutMs) {
+    const ms = timeoutMs || 35000;
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
+      try {
+        const res = await fetch(proxifyUrl(rawUrl), ctrl ? { signal: ctrl.signal } : undefined);
+        if (timer) clearTimeout(timer);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return await res.json();
+      } catch (e) {
+        if (timer) clearTimeout(timer);
+        lastErr = e;
+        if (attempt === 0) await new Promise(r => setTimeout(r, 350));
+      }
+    }
+    throw lastErr || new Error('Connection failed');
+  }
+
   function playStream(url, title, isLive) {
     if (!url) return;
     var finalUrl = decodeStreamUrl(url);
@@ -3338,6 +3358,7 @@
 
   function writeChannelsTempCache(cats, chans) {
     try {
+      if (Array.isArray(chans) && chans.length > 2500) return;
       sessionStorage.setItem(CH_TEMP_CACHE_KEY, JSON.stringify({
         t: Date.now(),
         categories: cats,
@@ -3356,7 +3377,7 @@
     const cached = readChannelsTempCache();
     if (cached) {
       categories = Array.isArray(cached.categories) ? cached.categories : [];
-      allChannels = cached.channels.slice(0, CONFIG.maxChannels);
+      allChannels = Array.isArray(cached.channels) ? cached.channels : [];
       channelsLoaded = true;
       channelsLoading = false;
       renderCategories();
@@ -3372,17 +3393,13 @@
 
     try {
       const base = `${CONFIG.host}/player_api.php?username=${encodeURIComponent(CONFIG.username)}&password=${encodeURIComponent(CONFIG.password)}`;
-      const [catsRes, chRes] = await Promise.all([
-        fetch(proxifyUrl(`${base}&action=get_live_categories`)),
-        fetch(proxifyUrl(`${base}&action=get_live_streams`))
+      const [catsData, chData] = await Promise.all([
+        smartFetchJson(`${base}&action=get_live_categories`, 30000),
+        smartFetchJson(`${base}&action=get_live_streams`, 45000)
       ]);
-      if (!catsRes.ok || !chRes.ok) throw new Error('Connection failed');
-      const catsData = await catsRes.json();
-      const chData   = await chRes.json();
       
       categories = Array.isArray(catsData) ? catsData : [];
-      const all  = Array.isArray(chData)   ? chData   : [];
-      allChannels = all.slice(0, CONFIG.maxChannels);
+      allChannels = Array.isArray(chData) ? chData : [];
       
       channelsLoaded = true;
       channelsLoading = false;
@@ -3401,7 +3418,7 @@
     } catch (err) {
       channelsLoading = false;
       catList.innerHTML = `<div class="list-error">${t('error_load')}</div>`;
-      chList.innerHTML  = `<div class="list-error">${t('error_load')}<br><small style="opacity:.7">${escapeHtml(err.message || '')}</small></div>`;
+      chList.innerHTML  = `<div class="list-error">${t('error_load')}<br><small style="opacity:.7">${escapeHtml(err.message || '')}</small><br><button class="vod-retry-btn" style="margin-top:10px" onclick="channelsLoaded=false;channelsLoading=false;loadChannels();">${t('retry')}</button></div>`;
     }
   }
 
@@ -3434,18 +3451,18 @@
 
     if (id === 'all') { renderChannels(); document.getElementById('chList').scrollTop = 0; return; }
     if (categoryChannelsCache[id]) { renderChannels(); document.getElementById('chList').scrollTop = 0; return; }
-    const localFiltered = allChannels.filter(c => {
-      const cid = c.category_id != null ? String(c.category_id).trim() : '';
-      return cid === String(id).trim();
-    });
-    if (localFiltered.length > 0) { renderChannels(); document.getElementById('chList').scrollTop = 0; return; }
+    if (channelsLoaded && allChannels.length > 0) {
+      const localFiltered = allChannels.filter(c => {
+        const cid = c.category_id != null ? String(c.category_id).trim() : '';
+        return cid === String(id).trim();
+      });
+      if (localFiltered.length > 0) { renderChannels(); document.getElementById('chList').scrollTop = 0; return; }
+    }
     const chList = document.getElementById('chList');
     chList.innerHTML = `<div class="list-loading">${t('loading_channels')}</div>`;
     try {
       const base = `${CONFIG.host}/player_api.php?username=${encodeURIComponent(CONFIG.username)}&password=${encodeURIComponent(CONFIG.password)}`;
-      const res = await fetch(proxifyUrl(`${base}&action=get_live_streams&category_id=${encodeURIComponent(id)}`));
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const data = await res.json();
+      const data = await smartFetchJson(`${base}&action=get_live_streams&category_id=${encodeURIComponent(id)}`, 30000);
       const list = Array.isArray(data) ? data : [];
       categoryChannelsCache[id] = list;
       if (currentCategory !== id) return;
@@ -3457,9 +3474,84 @@
     }
   }
 
+  let __chRenderList = [];
+  let __chRenderedCount = 0;
+  const CH_RENDER_BATCH = 120;
+  let __chScrollBound = false;
+
+  function buildChannelRow(ch, index) {
+    const item = document.createElement('div');
+    item.className = 'ch-item' + (String(ch.stream_id) === String(activeStreamId) ? ' active' : '');
+    item.dataset.streamId = ch.stream_id;
+    item.addEventListener('pointerdown', () => prewarmChannel(ch), { passive: true });
+    item.onclick = () => playChannelByStreamId(ch.stream_id);
+
+    const num = document.createElement('div');
+    num.className = 'ch-num';
+    num.textContent = index + 1;
+
+    const icon = document.createElement('div');
+    icon.className = 'ch-icon';
+    if (ch.stream_icon) {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
+      img.src = ch.stream_icon;
+      img.alt = '';
+      img.onerror = () => { img.style.display = 'none'; icon.innerHTML = '<span class="ch-icon-placeholder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect><polyline points="17 2 12 7 7 2"></polyline></svg></span>'; };
+      icon.appendChild(img);
+    } else {
+      icon.innerHTML = '<span class="ch-icon-placeholder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect><polyline points="17 2 12 7 7 2"></polyline></svg></span>';
+    }
+
+    const name = document.createElement('div');
+    name.className = 'ch-name';
+    name.textContent = getArabicChannelName(ch.name) || '---';
+
+    const favBtn = document.createElement('button');
+    const favState = isFavorite(ch.stream_id);
+    favBtn.className = 'ch-fav-btn' + (favState ? ' active' : '');
+    favBtn.setAttribute('aria-label', 'favorite');
+    favBtn.innerHTML = favState ? HEART_FILLED : HEART_EMPTY;
+    favBtn.onclick = (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      toggleFavorite(ch);
+    };
+
+    item.appendChild(num);
+    item.appendChild(icon);
+    item.appendChild(name);
+    item.appendChild(favBtn);
+    return item;
+  }
+
+  function appendChannelBatch() {
+    const chList = document.getElementById('chList');
+    if (!chList || __chRenderedCount >= __chRenderList.length) return;
+    const end = Math.min(__chRenderedCount + CH_RENDER_BATCH, __chRenderList.length);
+    const frag = document.createDocumentFragment();
+    for (let i = __chRenderedCount; i < end; i++) {
+      frag.appendChild(buildChannelRow(__chRenderList[i], i));
+    }
+    __chRenderedCount = end;
+    chList.appendChild(frag);
+  }
+
   function renderChannelsFromList(list) {
     const chList = document.getElementById('chList');
+    if (!chList) return;
+    if (!__chScrollBound) {
+      __chScrollBound = true;
+      chList.addEventListener('scroll', () => {
+        if (chList.scrollTop + chList.clientHeight >= chList.scrollHeight - 400) {
+          appendChannelBatch();
+        }
+      }, { passive: true });
+    }
     if (!list || !list.length) {
+      __chRenderList = [];
+      __chRenderedCount = 0;
       if (currentCategory === '__favorites__') {
         chList.innerHTML = `<div class="list-empty favorites-empty">${t('no_favorites')}</div>`;
       } else {
@@ -3467,55 +3559,10 @@
       }
       return;
     }
-    const frag = document.createDocumentFragment();
-    list.forEach((ch, i) => {
-      const item = document.createElement('div');
-      item.className = 'ch-item' + (String(ch.stream_id) === String(activeStreamId) ? ' active' : '');
-      item.dataset.streamId = ch.stream_id;
-      item.addEventListener('pointerdown', () => prewarmChannel(ch), { passive: true });
-      item.onclick = () => playChannelByStreamId(ch.stream_id);
-
-      const num = document.createElement('div');
-      num.className = 'ch-num';
-      num.textContent = i + 1;
-
-      const icon = document.createElement('div');
-      icon.className = 'ch-icon';
-      if (ch.stream_icon) {
-        const img = document.createElement('img');
-        img.loading = 'lazy';
-        img.referrerPolicy = 'no-referrer';
-        img.src = ch.stream_icon;
-        img.alt = '';
-        img.onerror = () => { img.style.display = 'none'; icon.innerHTML = '<span class="ch-icon-placeholder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect><polyline points="17 2 12 7 7 2"></polyline></svg></span>'; };
-        icon.appendChild(img);
-      } else {
-        icon.innerHTML = '<span class="ch-icon-placeholder"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect><polyline points="17 2 12 7 7 2"></polyline></svg></span>';
-      }
-
-      const name = document.createElement('div');
-      name.className = 'ch-name';
-      name.textContent = getArabicChannelName(ch.name) || '---';
-
-      const favBtn = document.createElement('button');
-      const favState = isFavorite(ch.stream_id);
-      favBtn.className = 'ch-fav-btn' + (favState ? ' active' : '');
-      favBtn.setAttribute('aria-label', 'favorite');
-      favBtn.innerHTML = favState ? HEART_FILLED : HEART_EMPTY;
-      favBtn.onclick = (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        toggleFavorite(ch);
-      };
-
-      item.appendChild(num);
-      item.appendChild(icon);
-      item.appendChild(name);
-      item.appendChild(favBtn);
-      frag.appendChild(item);
-    });
+    __chRenderList = list;
+    __chRenderedCount = 0;
     chList.innerHTML = '';
-    chList.appendChild(frag);
+    appendChannelBatch();
   }
 
   function renderChannels() {
@@ -3605,7 +3652,7 @@
       chStreamHandle.switch(url, {
         title: chTitle,
         muted: effectiveMuted,
-        onReady: () => { if (window.playerCtl && playerCtl.ch) { playerCtl.ch.hideError(); playerCtl.ch.hideSpinner(); } },
+        onReady: () => { if (window.playerCtl && playerCtl.ch) { playerCtl.ch.hideError(); playerCtl.ch.hideSpinner(); playerCtl.ch.syncUiState(); } },
         onError: () => { if (window.playerCtl && playerCtl.ch) { playerCtl.ch.hideSpinner(); playerCtl.ch.showError(); } }
       });
       return;
@@ -3615,7 +3662,7 @@
       live: true,
       title: chTitle,
       muted: effectiveMuted,
-      onReady: () => { if (window.playerCtl && playerCtl.ch) { playerCtl.ch.hideError(); playerCtl.ch.hideSpinner(); } },
+      onReady: () => { if (window.playerCtl && playerCtl.ch) { playerCtl.ch.hideError(); playerCtl.ch.hideSpinner(); playerCtl.ch.syncUiState(); } },
       onError: () => { if (window.playerCtl && playerCtl.ch) { playerCtl.ch.hideSpinner(); playerCtl.ch.showError(); } }
     });
   }
@@ -3627,14 +3674,7 @@
   function closeVod() { document.getElementById('vodView').classList.remove('active'); }
 
   async function fetchJsonWithTimeout(url, ms) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), ms);
-    try {
-      const res = await fetch(url, { signal: ctrl.signal });
-      clearTimeout(timer);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      return await res.json();
-    } catch (e) { clearTimeout(timer); throw e; }
+    return await smartFetchJson(url, ms);
   }
 
   function readVodCache() {
@@ -3682,7 +3722,7 @@
     const promise = (async () => {
       try {
         const url = `${VOD_CONFIG.host}/player_api.php?username=${encodeURIComponent(VOD_CONFIG.username)}&password=${encodeURIComponent(VOD_CONFIG.password)}&action=get_series_info&series_id=${seriesId}`;
-        const data = await fetchJsonWithTimeout(proxifyUrl(url), VOD_FETCH_TIMEOUT);
+        const data = await smartFetchJson(url, VOD_FETCH_TIMEOUT);
         const episodes = (data && data.episodes) || {};
         const entry = { t: Date.now(), episodes };
         seriesInfoCache[seriesId] = entry;
@@ -3742,11 +3782,11 @@
         if (vodMovies.length || vodSeries.length) writeVodCache();
         finalizeVod();
       } else if (vodMovies.length || vodSeries.length) {
-        vodItems = interleaveVod(vodMovies, vodSeries).slice(0, VOD_CONFIG.maxItems);
+        vodItems = interleaveVod(vodMovies, vodSeries);
         renderVodGrid();
       }
     };
-    fetchJsonWithTimeout(proxifyUrl(`${base}&action=get_vod_streams`), VOD_FETCH_TIMEOUT)
+    smartFetchJson(`${base}&action=get_vod_streams`, VOD_FETCH_TIMEOUT)
       .then(data => {
         if (Array.isArray(data)) {
           vodMovies = data.map(m => ({
@@ -3761,7 +3801,7 @@
         onOneDone();
       })
       .catch(e => { console.warn('vod movies error:', e); onOneDone(); });
-    fetchJsonWithTimeout(proxifyUrl(`${base}&action=get_series`), VOD_FETCH_TIMEOUT)
+    smartFetchJson(`${base}&action=get_series`, VOD_FETCH_TIMEOUT)
       .then(data => {
         if (Array.isArray(data)) {
           vodSeries = data.map(s => ({
@@ -3783,8 +3823,7 @@
       grid.innerHTML = `<div class="vod-empty">❌ ${t('error_load')}<br><small style="opacity:.7">${t('error_retry')}</small><br><button class="vod-retry-btn" onclick="reloadVod()">${t('retry')}</button></div>`;
       return;
     }
-    const combined = interleaveVod(vodMovies, vodSeries);
-    vodItems = combined.slice(0, VOD_CONFIG.maxItems);
+    vodItems = interleaveVod(vodMovies, vodSeries);
     renderVodGrid();
     setTimeout(() => { preloadTopSeries().catch(e => console.warn('preload error', e)); }, 300);
   }
@@ -3818,9 +3857,76 @@
     renderVodGrid();
   }
 
+  let __vodRenderList = [];
+  let __vodRenderedCount = 0;
+  const VOD_RENDER_BATCH = 60;
+  let __vodScrollBound = false;
+
+  function buildVodCard(item) {
+    const card = document.createElement('div');
+    card.className = 'vod-card';
+    card.onclick = () => onVodItemClick(item);
+    const badge = document.createElement('div');
+    badge.className = 'vod-badge ' + (item.type === 'movie' ? 'movie' : 'series');
+    badge.textContent = item.type === 'movie' ? t('movie_badge') : t('series_badge');
+    if (item.rating && parseFloat(item.rating) > 0) {
+      const rating = document.createElement('div');
+      rating.className = 'vod-rating';
+      rating.textContent = '★ ' + parseFloat(item.rating).toFixed(1);
+      card.appendChild(rating);
+    }
+    if (item.poster) {
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
+      img.src = item.poster;
+      img.alt = item.title;
+      img.onerror = () => {
+        img.style.display = 'none';
+        const fb = document.createElement('div');
+        fb.className = 'vod-poster-fallback';
+        fb.textContent = item.type === 'movie' ? '🎬' : '📺';
+        card.insertBefore(fb, card.firstChild);
+      };
+      card.appendChild(img);
+    } else {
+      const fb = document.createElement('div');
+      fb.className = 'vod-poster-fallback';
+      fb.textContent = item.type === 'movie' ? '🎬' : '📺';
+      card.appendChild(fb);
+    }
+    card.appendChild(badge);
+    const title = document.createElement('div');
+    title.className = 'vod-title';
+    title.textContent = item.title;
+    card.appendChild(title);
+    return card;
+  }
+
+  function appendVodBatch() {
+    const grid = document.getElementById('vodGrid');
+    if (!grid || __vodRenderedCount >= __vodRenderList.length) return;
+    const end = Math.min(__vodRenderedCount + VOD_RENDER_BATCH, __vodRenderList.length);
+    const frag = document.createDocumentFragment();
+    for (let i = __vodRenderedCount; i < end; i++) {
+      frag.appendChild(buildVodCard(__vodRenderList[i]));
+    }
+    __vodRenderedCount = end;
+    grid.appendChild(frag);
+  }
+
   function renderVodGrid() {
     const grid = document.getElementById('vodGrid');
     if (!grid) return;
+    const vodBody = grid.parentElement;
+    if (vodBody && !__vodScrollBound) {
+      __vodScrollBound = true;
+      vodBody.addEventListener('scroll', () => {
+        if (vodBody.scrollTop + vodBody.clientHeight >= vodBody.scrollHeight - 500) {
+          appendVodBatch();
+        }
+      }, { passive: true });
+    }
     
     let list = vodItems;
     if (currentVodFilter === 'movie') list = vodItems.filter(x => x.type === 'movie');
@@ -3832,52 +3938,15 @@
     }
 
     if (!list.length) {
+      __vodRenderList = [];
+      __vodRenderedCount = 0;
       grid.innerHTML = `<div class="vod-empty">${t('no_content')}</div>`;
       return;
     }
-    const frag = document.createDocumentFragment();
-    list.forEach(item => {
-      const card = document.createElement('div');
-      card.className = 'vod-card';
-      card.onclick = () => onVodItemClick(item);
-      const badge = document.createElement('div');
-      badge.className = 'vod-badge ' + (item.type === 'movie' ? 'movie' : 'series');
-      badge.textContent = item.type === 'movie' ? t('movie_badge') : t('series_badge');
-      if (item.rating && parseFloat(item.rating) > 0) {
-        const rating = document.createElement('div');
-        rating.className = 'vod-rating';
-        rating.textContent = '★ ' + parseFloat(item.rating).toFixed(1);
-        card.appendChild(rating);
-      }
-      if (item.poster) {
-        const img = document.createElement('img');
-        img.loading = 'lazy';
-        img.referrerPolicy = 'no-referrer';
-        img.src = item.poster;
-        img.alt = item.title;
-        img.onerror = () => {
-          img.style.display = 'none';
-          const fb = document.createElement('div');
-          fb.className = 'vod-poster-fallback';
-          fb.textContent = item.type === 'movie' ? '🎬' : '📺';
-          card.insertBefore(fb, card.firstChild);
-        };
-        card.appendChild(img);
-      } else {
-        const fb = document.createElement('div');
-        fb.className = 'vod-poster-fallback';
-        fb.textContent = item.type === 'movie' ? '🎬' : '📺';
-        card.appendChild(fb);
-      }
-      card.appendChild(badge);
-      const title = document.createElement('div');
-      title.className = 'vod-title';
-      title.textContent = item.title;
-      card.appendChild(title);
-      frag.appendChild(card);
-    });
+    __vodRenderList = list;
+    __vodRenderedCount = 0;
     grid.innerHTML = '';
-    grid.appendChild(frag);
+    appendVodBatch();
   }
 
   function onVodItemClick(item) {
@@ -3982,7 +4051,7 @@
       vodStreamHandle.switch(url, {
         title: title || '—',
         muted: false,
-        onReady: () => { if (window.playerCtl && playerCtl.vod) { playerCtl.vod.hideError(); playerCtl.vod.hideSpinner(); } },
+        onReady: () => { if (window.playerCtl && playerCtl.vod) { playerCtl.vod.hideError(); playerCtl.vod.hideSpinner(); playerCtl.vod.syncUiState(); } },
         onError: () => { if (window.playerCtl && playerCtl.vod) { playerCtl.vod.hideSpinner(); playerCtl.vod.showError(); } }
       });
       return;
@@ -3992,7 +4061,7 @@
       live: false,
       title: title || '—',
       muted: false,
-      onReady: () => { if (window.playerCtl && playerCtl.vod) { playerCtl.vod.hideError(); playerCtl.vod.hideSpinner(); } },
+      onReady: () => { if (window.playerCtl && playerCtl.vod) { playerCtl.vod.hideError(); playerCtl.vod.hideSpinner(); playerCtl.vod.syncUiState(); } },
       onError: () => { if (window.playerCtl && playerCtl.vod) { playerCtl.vod.hideSpinner(); playerCtl.vod.showError(); } }
     });
   }
@@ -4081,7 +4150,8 @@
 
   const AndroidNativeBridge = {
     getBridge() {
-      return (typeof window !== 'undefined' && window.AndroidPlayer && typeof window.AndroidPlayer.playInline === 'function')
+      if (typeof window === 'undefined' || !window.AndroidPlayer) return null;
+      return (typeof window.AndroidPlayer.playInline === 'function' || !!window.AndroidPlayer.playInline)
         ? window.AndroidPlayer
         : null;
     },
@@ -4216,6 +4286,25 @@
       };
     }
 
+    let webPreviewHandle = null;
+    let webPreviewSeq = 0;
+
+    function loadWebPreviewModule() {
+      if (window.__WebPreviewPlayer && typeof window.__WebPreviewPlayer.attachStream === 'function') {
+        return Promise.resolve(window.__WebPreviewPlayer);
+      }
+      if (window.__webPreviewPromise) return window.__webPreviewPromise;
+      window.__webPreviewPromise = new Promise((resolve) => {
+        const s = document.createElement('script');
+        s.src = '/web-preview-player.js';
+        s.async = true;
+        s.onload = () => resolve(window.__WebPreviewPlayer || null);
+        s.onerror = () => resolve(null);
+        document.head.appendChild(s);
+      });
+      return window.__webPreviewPromise;
+    }
+
     function startPlayback(targetUrl) {
       currentUrl = decodeStreamUrl(targetUrl);
       if (!isAllowedStreamUrl(currentUrl)) {
@@ -4262,6 +4351,37 @@
         } catch (e) {}
       }
 
+      if (location.protocol === 'http:' || location.protocol === 'https:') {
+        const seq = ++webPreviewSeq;
+        if (webPreviewHandle) {
+          webPreviewHandle.switch(currentUrl, {
+            title: currentTitle,
+            muted: currentMuted,
+            onReady: opts.onReady,
+            onError: opts.onError
+          });
+          return;
+        }
+        loadWebPreviewModule().then((mod) => {
+          if (destroyed || seq !== webPreviewSeq) return;
+          if (mod && typeof mod.attachStream === 'function') {
+            webPreviewHandle = mod.attachStream(hostNode, currentUrl, {
+              live: live,
+              title: currentTitle,
+              muted: currentMuted,
+              onReady: opts.onReady,
+              onError: opts.onError
+            });
+            webPreviewHandle.setVolume(currentVolume);
+            if (currentStretched) webPreviewHandle.toggleStretch(true);
+            return;
+          }
+          renderFallbackLauncher();
+          if (!destroyed && opts.onError) opts.onError();
+        });
+        return;
+      }
+
       renderFallbackLauncher();
       queueMicrotask(() => {
         if (!destroyed && opts.onReady) opts.onReady();
@@ -4273,6 +4393,8 @@
     return {
       destroy: () => {
         destroyed = true;
+        webPreviewSeq++;
+        if (webPreviewHandle) { try { webPreviewHandle.destroy(); } catch(e){} webPreviewHandle = null; }
         if (resizeObserver) { try { resizeObserver.disconnect(); } catch(e){} resizeObserver = null; }
         window.removeEventListener('resize', syncInlineBounds);
         window.removeEventListener('orientationchange', syncInlineBounds);
@@ -4288,6 +4410,7 @@
         }
       },
       levels: () => {
+        if (webPreviewHandle) return webPreviewHandle.levels();
         if (!androidBridge || typeof androidBridge.getQualities !== 'function') return [];
         try {
           const parsed = JSON.parse(androidBridge.getQualities() || '[]');
@@ -4296,38 +4419,52 @@
       },
       setLevel: (i) => {
         currentLevel = i;
+        if (webPreviewHandle) { webPreviewHandle.setLevel(i); return; }
         if (androidBridge && typeof androidBridge.setQuality === 'function') {
           androidBridge.setQuality(i);
         }
       },
-      getLevel: () => currentLevel,
+      getLevel: () => (webPreviewHandle ? webPreviewHandle.getLevel() : currentLevel),
       pause: () => {
         currentPaused = true;
+        if (webPreviewHandle) { webPreviewHandle.pause(); return; }
         if (androidBridge && typeof androidBridge.pauseInline === 'function') androidBridge.pauseInline();
       },
       resume: () => {
         currentPaused = false;
+        if (webPreviewHandle) { webPreviewHandle.resume(); return; }
         if (androidBridge && typeof androidBridge.resumeInline === 'function') androidBridge.resumeInline();
       },
-      isPaused: () => currentPaused,
+      isPaused: () => (webPreviewHandle ? webPreviewHandle.isPaused() : currentPaused),
       setMuted: (muted) => {
         currentMuted = !!muted;
+        if (webPreviewHandle) { webPreviewHandle.setMuted(currentMuted); return; }
         if (androidBridge && typeof androidBridge.setMuted === 'function') androidBridge.setMuted(currentMuted);
       },
-      isMuted: () => currentMuted,
+      isMuted: () => (webPreviewHandle ? webPreviewHandle.isMuted() : currentMuted),
       setVolume: (vol) => {
         const v = Math.max(0, Math.min(1, Number(vol) || 0));
         currentVolume = v;
         currentMuted = (v === 0);
+        if (webPreviewHandle) { webPreviewHandle.setVolume(v); return; }
         if (androidBridge && typeof androidBridge.setVolume === 'function') androidBridge.setVolume(v);
       },
-      getVolume: () => currentVolume,
+      getVolume: () => (webPreviewHandle ? webPreviewHandle.getVolume() : currentVolume),
       seekBy: (deltaMs) => {
         if (live) return;
+        if (webPreviewHandle) { webPreviewHandle.seekBy(deltaMs); return; }
         if (androidBridge && typeof androidBridge.seekBy === 'function') androidBridge.seekBy(Math.round(deltaMs));
       },
+      seekToRatio: (ratio) => {
+        if (live) return;
+        if (webPreviewHandle && webPreviewHandle.seekToRatio) webPreviewHandle.seekToRatio(ratio);
+      },
+      getCurrentTime: () => (webPreviewHandle ? webPreviewHandle.getCurrentTime() : 0),
+      getDuration: () => (webPreviewHandle ? webPreviewHandle.getDuration() : 0),
+      getBufferedEnd: () => (webPreviewHandle ? webPreviewHandle.getBufferedEnd() : 0),
       toggleStretch: (stretched) => {
         currentStretched = !!stretched;
+        if (webPreviewHandle) { webPreviewHandle.toggleStretch(currentStretched); return; }
         if (androidBridge && typeof androidBridge.toggleStretch === 'function') androidBridge.toggleStretch(currentStretched);
       },
       openFullscreen: () => {
@@ -4340,6 +4477,7 @@
         return false;
       },
       retry: () => {
+        if (webPreviewHandle) { webPreviewHandle.retry(); return; }
         if (androidBridge && typeof androidBridge.retryInline === 'function') {
           androidBridge.retryInline();
         } else {
@@ -4655,7 +4793,7 @@
     }
 
     wrap.addEventListener('click', (e) => {
-      if (e.target === wrap || e.target === host || e.target === ui || (e.target && e.target.tagName === 'VIDEO')) {
+      if (e.target === wrap || e.target === host || e.target === ui || (host && host.contains && host.contains(e.target))) {
         handleTap();
       }
     });

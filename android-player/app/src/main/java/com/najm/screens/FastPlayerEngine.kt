@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import android.util.LruCache
+import android.webkit.WebResourceResponse
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -20,6 +21,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.hls.DefaultHlsExtractorFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.smoothstreaming.SsMediaSource
@@ -36,11 +38,16 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
 import okhttp3.Call
 import okhttp3.ConnectionPool
+import okhttp3.Cookie
+import okhttp3.CookieJar
 import okhttp3.Dns
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.FilterInputStream
 import java.net.InetAddress
 import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -89,11 +96,33 @@ object FastPlayerEngine {
     @Volatile
     private var prewarmCall: Call? = null
 
+    private val sessionCookieJar = object : CookieJar {
+        private val store = ConcurrentHashMap<String, List<Cookie>>()
+
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            if (cookies.isEmpty()) return
+            val existing = store[url.host].orEmpty().associateBy { it.name }.toMutableMap()
+            cookies.forEach { existing[it.name] = it }
+            store[url.host] = existing.values.toList()
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val now = System.currentTimeMillis()
+            val list = store[url.host] ?: return emptyList()
+            val valid = list.filter { it.expiresAt >= now && it.matches(url) }
+            if (valid.size != list.size) {
+                store[url.host] = valid
+            }
+            return valid
+        }
+    }
+
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .cookieJar(sessionCookieJar)
             .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
             .connectTimeout(12_000, TimeUnit.MILLISECONDS)
-            .readTimeout(15_000, TimeUnit.MILLISECONDS)
+            .readTimeout(25_000, TimeUnit.MILLISECONDS)
             .writeTimeout(10_000, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
@@ -539,7 +568,13 @@ object FastPlayerEngine {
         return when (kind) {
             StreamKind.HLS -> {
                 mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                val hlsExtractorFactory = DefaultHlsExtractorFactory(
+                    DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                        DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS,
+                    true
+                )
                 HlsMediaSource.Factory(dataSourceFactory)
+                    .setExtractorFactory(hlsExtractorFactory)
                     .setAllowChunklessPreparation(true)
                     .setLoadErrorHandlingPolicy(smartLoadErrorPolicy)
                     .createMediaSource(mediaItemBuilder.build())
@@ -578,5 +613,57 @@ object FastPlayerEngine {
                     .createMediaSource(mediaItemBuilder.build())
             }
         }
+    }
+
+    fun interceptApiGet(url: String): WebResourceResponse? {
+        for (attempt in 0..1) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("User-Agent", DEFAULT_USER_AGENT)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .build()
+                val response = okHttpClient.newCall(req).execute()
+                val body = response.body
+                if (!response.isSuccessful || body == null) {
+                    response.close()
+                    if (attempt == 0) {
+                        try { Thread.sleep(300L) } catch (_: InterruptedException) {}
+                        continue
+                    }
+                    return null
+                }
+                val rawStream = body.byteStream()
+                val wrappedStream = object : FilterInputStream(rawStream) {
+                    override fun close() {
+                        try {
+                            super.close()
+                        } finally {
+                            response.close()
+                        }
+                    }
+                }
+                val headers = mapOf(
+                    "Access-Control-Allow-Origin" to "*",
+                    "Access-Control-Allow-Credentials" to "true",
+                    "Cache-Control" to "no-store"
+                )
+                return WebResourceResponse(
+                    "application/json",
+                    "utf-8",
+                    response.code,
+                    response.message.ifBlank { "OK" },
+                    headers,
+                    wrappedStream
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "interceptApiGet attempt=$attempt failed for $url: ${t.message}")
+                if (attempt == 0) {
+                    try { Thread.sleep(300L) } catch (_: InterruptedException) {}
+                }
+            }
+        }
+        return null
     }
 }

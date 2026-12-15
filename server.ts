@@ -124,7 +124,7 @@ async function createApp() {
     }
 
     const ac = new AbortController();
-    const timeout = setTimeout(() => ac.abort(), 20_000);
+    const timeout = setTimeout(() => ac.abort(), 45_000);
     req.on('close', () => ac.abort());
 
     try {
