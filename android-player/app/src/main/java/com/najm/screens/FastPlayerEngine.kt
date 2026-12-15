@@ -616,20 +616,21 @@ object FastPlayerEngine {
     }
 
     fun interceptApiGet(url: String): WebResourceResponse? {
-        for (attempt in 0..1) {
+        val agents = arrayOf(DEFAULT_USER_AGENT, FALLBACK_USER_AGENT)
+        for (attempt in agents.indices) {
             try {
                 val req = Request.Builder()
                     .url(url)
                     .get()
-                    .header("User-Agent", DEFAULT_USER_AGENT)
+                    .header("User-Agent", agents[attempt])
                     .header("Accept", "application/json, text/plain, */*")
                     .build()
                 val response = okHttpClient.newCall(req).execute()
                 val body = response.body
                 if (!response.isSuccessful || body == null) {
                     response.close()
-                    if (attempt == 0) {
-                        try { Thread.sleep(300L) } catch (_: InterruptedException) {}
+                    if (attempt < agents.lastIndex) {
+                        try { Thread.sleep(250L) } catch (_: InterruptedException) {}
                         continue
                     }
                     return null
@@ -659,11 +660,42 @@ object FastPlayerEngine {
                 )
             } catch (t: Throwable) {
                 Log.w(TAG, "interceptApiGet attempt=$attempt failed for $url: ${t.message}")
-                if (attempt == 0) {
-                    try { Thread.sleep(300L) } catch (_: InterruptedException) {}
+                if (attempt < agents.lastIndex) {
+                    try { Thread.sleep(250L) } catch (_: InterruptedException) {}
                 }
             }
         }
         return null
+    }
+
+    fun fetchApiText(url: String): String {
+        if (!isAllowedStreamUrl(url)) {
+            return "{\"__error\":\"Invalid URL\"}"
+        }
+        val agents = arrayOf(DEFAULT_USER_AGENT, FALLBACK_USER_AGENT)
+        var lastErr = "Connection failed"
+        for (attempt in agents.indices) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("User-Agent", agents[attempt])
+                    .header("Accept", "application/json, text/plain, */*")
+                    .build()
+                okHttpClient.newCall(req).execute().use { response ->
+                    val text = response.body?.string().orEmpty()
+                    if (response.isSuccessful && text.isNotBlank()) {
+                        return text
+                    }
+                    lastErr = "HTTP ${response.code}"
+                }
+            } catch (t: Throwable) {
+                lastErr = t.message ?: "Network error"
+            }
+            if (attempt < agents.lastIndex) {
+                try { Thread.sleep(250L) } catch (_: InterruptedException) {}
+            }
+        }
+        return "{\"__error\":${org.json.JSONObject.quote(lastErr)}}"
     }
 }

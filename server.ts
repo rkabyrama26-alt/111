@@ -88,14 +88,14 @@ async function createApp() {
     res.json({ ok: true });
   });
 
-  app.options('/api/proxy', (_req, res) => {
+  app.options(['/api/proxy', '/api/proxy/'], (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type, Accept');
     res.status(204).end();
   });
 
-  app.get('/api/proxy', async (req, res) => {
+  app.get(['/api/proxy', '/api/proxy/'], async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     if (!rawUrl || rawUrl.length > 4096) {
       res.status(400).json({ error: 'Missing or invalid url parameter' });
@@ -128,12 +128,23 @@ async function createApp() {
     req.on('close', () => ac.abort());
 
     try {
-      const upstream = await fetch(parsed.toString(), {
+      let upstream = await fetch(parsed.toString(), {
         method: 'GET',
         headers,
         redirect: 'follow',
         signal: ac.signal,
       });
+
+      if (upstream.status === 403 || upstream.status === 404 || upstream.status === 406) {
+        try { await upstream.body?.cancel(); } catch {}
+        const altHeaders = { ...headers, 'User-Agent': 'VLC/3.0.20 LibVLC/3.0.20' };
+        upstream = await fetch(parsed.toString(), {
+          method: 'GET',
+          headers: altHeaders,
+          redirect: 'follow',
+          signal: ac.signal,
+        });
+      }
       clearTimeout(timeout);
 
       const finalUrl = upstream.url || parsed.toString();

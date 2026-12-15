@@ -2778,31 +2778,38 @@
 
   function proxifyUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return '';
-    const trimmed = rawUrl.trim();
-    if (!trimmed || !shouldUseWebProxy()) return trimmed;
-    if (trimmed.startsWith('/api/proxy?')) return trimmed;
-    const basePart = trimmed.split('|')[0].trim();
-    if (/^http:\/\//i.test(basePart) || /^https?:\/\/305bo\.xgek\.codes/i.test(basePart)) {
-      return '/api/proxy?url=' + encodeURIComponent(trimmed);
-    }
-    return trimmed;
+    return rawUrl.trim();
   }
 
   async function smartFetchJson(rawUrl, timeoutMs) {
     const ms = timeoutMs || 35000;
+    const cleanUrl = proxifyUrl(rawUrl);
     let lastErr = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
       try {
-        const res = await fetch(proxifyUrl(rawUrl), ctrl ? { signal: ctrl.signal } : undefined);
+        const opts = ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' };
+        const res = await fetch(cleanUrl, opts);
         if (timer) clearTimeout(timer);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return await res.json();
       } catch (e) {
         if (timer) clearTimeout(timer);
         lastErr = e;
-        if (attempt === 0) await new Promise(r => setTimeout(r, 350));
+        if (attempt === 0) await new Promise(r => setTimeout(r, 250));
+      }
+    }
+    if (window.AndroidPlayer && typeof window.AndroidPlayer.fetchApiJson === 'function') {
+      try {
+        const rawText = window.AndroidPlayer.fetchApiJson(cleanUrl);
+        if (rawText) {
+          const parsed = JSON.parse(rawText);
+          if (parsed && parsed.__error) throw new Error(String(parsed.__error));
+          return parsed;
+        }
+      } catch (bridgeErr) {
+        lastErr = bridgeErr;
       }
     }
     throw lastErr || new Error('Connection failed');

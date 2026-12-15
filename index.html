@@ -2790,19 +2790,44 @@
 
   async function smartFetchJson(rawUrl, timeoutMs) {
     const ms = timeoutMs || 35000;
+    const cleanUrl = (typeof rawUrl === 'string' ? rawUrl : '').trim();
+    const proxied = proxifyUrl(cleanUrl);
+    const candidates = proxied && proxied !== cleanUrl
+      ? [proxied, cleanUrl, proxied]
+      : [cleanUrl, cleanUrl];
     let lastErr = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < candidates.length; attempt++) {
+      const target = candidates[attempt];
+      if (!target) continue;
+      if (typeof window !== 'undefined' && window.location && window.location.protocol === 'https:' && /^http:\/\//i.test(target) && attempt > 0) {
+        // Browsers may block http:// fetch on https:// pages via mixed-content, still try safely inside catch
+      }
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
       const timer = ctrl ? setTimeout(() => ctrl.abort(), ms) : null;
       try {
-        const res = await fetch(proxifyUrl(rawUrl), ctrl ? { signal: ctrl.signal } : undefined);
+        const opts = ctrl ? { signal: ctrl.signal, cache: 'no-store' } : { cache: 'no-store' };
+        const res = await fetch(target, opts);
         if (timer) clearTimeout(timer);
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return await res.json();
       } catch (e) {
         if (timer) clearTimeout(timer);
-        lastErr = e;
-        if (attempt === 0) await new Promise(r => setTimeout(r, 350));
+        if (!lastErr || !(target.startsWith('/api/proxy') && String(e && e.message || '').includes('404'))) {
+          lastErr = e;
+        }
+        if (attempt < candidates.length - 1) await new Promise(r => setTimeout(r, 250));
+      }
+    }
+    if (window.AndroidPlayer && typeof window.AndroidPlayer.fetchApiJson === 'function') {
+      try {
+        const rawText = window.AndroidPlayer.fetchApiJson(cleanUrl);
+        if (rawText) {
+          const parsed = JSON.parse(rawText);
+          if (parsed && parsed.__error) throw new Error(String(parsed.__error));
+          return parsed;
+        }
+      } catch (bridgeErr) {
+        lastErr = bridgeErr;
       }
     }
     throw lastErr || new Error('Connection failed');

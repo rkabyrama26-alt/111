@@ -1049,6 +1049,9 @@ class MainActivity : AppCompatActivity() {
         fun isReady(): Boolean = true
 
         @JavascriptInterface
+        fun fetchApiJson(url: String?): String = FastPlayerEngine.fetchApiText(url?.trim().orEmpty())
+
+        @JavascriptInterface
         fun setEngine(mode: String?) {
             val pref = VlcPlayerEngine.setPreferredMode(this@MainActivity, mode)
             runOnUiThread {
