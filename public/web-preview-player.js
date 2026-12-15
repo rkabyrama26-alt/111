@@ -1,8 +1,17 @@
 (function () {
-  const HLS_CDN = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js';
-  const MPEGTS_CDN = 'https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js';
+  const HLS_CDNS = [
+    'https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js',
+    'https://unpkg.com/hls.js@1.5.13/dist/hls.min.js',
+  ];
+  const MPEGTS_CDNS = [
+    'https://cdn.jsdelivr.net/npm/mpegts.js@1.7.3/dist/mpegts.min.js',
+    'https://unpkg.com/mpegts.js@1.7.3/dist/mpegts.min.js',
+  ];
 
   let libsPromise = null;
+  let preferredEngine = (function () {
+    try { return localStorage.getItem('app_player_engine') || 'auto'; } catch (e) { return 'auto'; }
+  })();
 
   function loadScript(src) {
     return new Promise((resolve) => {
@@ -28,11 +37,20 @@
     });
   }
 
+  async function loadFirstWorking(urls, isReady) {
+    if (isReady()) return true;
+    for (let i = 0; i < urls.length; i++) {
+      const ok = await loadScript(urls[i]);
+      if (ok && isReady()) return true;
+    }
+    return isReady();
+  }
+
   function ensurePreviewLibs() {
     if (!libsPromise) {
       libsPromise = Promise.all([
-        typeof window.Hls === 'function' ? Promise.resolve(true) : loadScript(HLS_CDN),
-        typeof window.mpegts === 'object' ? Promise.resolve(true) : loadScript(MPEGTS_CDN),
+        loadFirstWorking(HLS_CDNS, () => typeof window.Hls === 'function'),
+        loadFirstWorking(MPEGTS_CDNS, () => typeof window.mpegts === 'object'),
       ]);
     }
     return libsPromise;
@@ -116,6 +134,7 @@
     let currentVolume = 1;
     let currentStretched = false;
     let triedAlt = false;
+    let triedNativeFallback = false;
     let sessionSeq = 0;
 
     function cleanupEngines() {
@@ -142,35 +161,47 @@
       if (!destroyed && opts.onError) opts.onError();
     }
 
+    function tryNextFallback(targetUrl) {
+      const alt = alternateXtreamUrl(targetUrl);
+      if (!triedAlt && alt) {
+        triedAlt = true;
+        startPlayback(alt, true);
+        return true;
+      }
+      if (!triedNativeFallback && video.canPlayType('application/vnd.apple.mpegurl')) {
+        triedNativeFallback = true;
+        startPlayback(targetUrl, true, 'native');
+        return true;
+      }
+      return false;
+    }
+
     video.addEventListener('playing', notifyReady);
     video.addEventListener('canplay', notifyReady);
     video.addEventListener('error', () => {
       if (destroyed) return;
-      if (!triedAlt) {
-        const alt = alternateXtreamUrl(currentUrl);
-        if (alt) {
-          triedAlt = true;
-          startPlayback(alt, true);
-          return;
-        }
+      if (!tryNextFallback(currentUrl)) {
+        notifyError();
       }
-      notifyError();
     });
 
-    async function startPlayback(targetUrl, isRetryAlt) {
+    async function startPlayback(targetUrl, isRetryAlt, forceMode) {
       const seq = ++sessionSeq;
       currentUrl = stripPipe(targetUrl);
-      if (!isRetryAlt) triedAlt = false;
+      if (!isRetryAlt) {
+        triedAlt = false;
+        triedNativeFallback = false;
+      }
       currentLevel = -1;
       cleanupEngines();
 
       await ensurePreviewLibs();
       if (destroyed || seq !== sessionSeq) return;
 
-      const kind = detectKind(currentUrl);
+      const kind = forceMode || (preferredEngine === 'exoplayer' ? 'hls-or-native' : detectKind(currentUrl));
       const proxied = toProxyUrl(currentUrl);
 
-      if (kind === 'hls') {
+      if (kind !== 'native' && (kind === 'hls' || kind === 'hls-or-native') && detectKind(currentUrl) !== 'ts') {
         if (typeof window.Hls === 'function' && window.Hls.isSupported()) {
           const hls = new window.Hls({
             enableWorker: true,
@@ -203,15 +234,9 @@
               hls.recoverMediaError();
               return;
             }
-            if (!triedAlt) {
-              const alt = alternateXtreamUrl(currentUrl);
-              if (alt) {
-                triedAlt = true;
-                startPlayback(alt, true);
-                return;
-              }
+            if (!tryNextFallback(currentUrl)) {
+              notifyError();
             }
-            notifyError();
           });
           return;
         }
@@ -235,15 +260,9 @@
         player.load();
         player.on(window.mpegts.Events.ERROR, () => {
           if (destroyed || seq !== sessionSeq) return;
-          if (!triedAlt) {
-            const alt = alternateXtreamUrl(currentUrl);
-            if (alt) {
-              triedAlt = true;
-              startPlayback(alt, true);
-              return;
-            }
+          if (!tryNextFallback(currentUrl)) {
+            notifyError();
           }
-          notifyError();
         });
         video.play().catch(() => {
           video.muted = true;
@@ -326,5 +345,9 @@
     };
   }
 
-  window.__WebPreviewPlayer = { attachStream: attachStream };
+  window.__WebPreviewPlayer = {
+    attachStream: attachStream,
+    setEngine: function (mode) { preferredEngine = mode || 'auto'; },
+    getEngine: function () { return preferredEngine; },
+  };
 })();

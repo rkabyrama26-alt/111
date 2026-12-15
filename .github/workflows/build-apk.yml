@@ -1,4 +1,4 @@
-name: Build Android APK (ExoPlayer)
+name: Build Android APK (LibVLC + ExoPlayer)
 
 on:
   push:
@@ -16,18 +16,18 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build & Sign NajmScreens APK
+    name: Build & Sign NajmScreens Dual-Engine APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify pure ExoPlayer Android asset
+      - name: Verify pure native Android asset
         run: |
           test -f android-player/app/src/main/assets/index.html
           if grep -qiE 'hls\.js|mpegts\.js|web-preview-player|<video' android-player/app/src/main/assets/index.html; then
-            echo "ERROR: Android asset must use Google ExoPlayer only"
+            echo "ERROR: Android asset must use native Android engines (LibVLC + ExoPlayer) only"
             exit 1
           fi
 
@@ -118,9 +118,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-v1.0.${{ github.run_number }}
-          name: NajmScreens v1.0.${{ github.run_number }} (ExoPlayer)
+          name: NajmScreens v1.0.${{ github.run_number }} (LibVLC + ExoPlayer)
           body: |
-            نسخة تطبيق نجم الشاشات مدمجة بمحرك Google ExoPlayer (AndroidX Media3).
+            نسخة تطبيق نجم الشاشات المدمجة بمحركي تشغيل أصليين داخل الـ APK:
+            - **VideoLAN LibVLC (3.6.5)** لتشغيل قنوات IPTV و H265/HEVC و MPEG-TS و HLS و MKV بثبات عالٍ.
+            - **Google ExoPlayer (AndroidX Media3)** مع التبديل التلقائي واليدوي الفوري بين المحركين.
             - لتثبيت النسخة على الهاتف مباشرة، قم بتنزيل ملف **NajmScreens-release.apk** أدناه.
           files: |
             dist-apk/NajmScreens-release.apk

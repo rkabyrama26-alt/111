@@ -12,7 +12,7 @@
         android:layout_height="match_parent"
         android:background="#050507" />
 
-    <!-- طبقة المشغل الأصلي (Google ExoPlayer / AndroidX Media3 TextureView) -->
+    <!-- طبقة المشغل الأصلي المزدوج (VideoLAN LibVLC + Google ExoPlayer / Media3) -->
     <FrameLayout
         android:id="@+id/inlinePlayerContainer"
         android:layout_width="match_parent"
@@ -31,6 +31,13 @@
             app:shutter_background_color="#000000"
             app:surface_type="texture_view"
             app:use_controller="false" />
+
+        <org.videolan.libvlc.util.VLCVideoLayout
+            android:id="@+id/inlineVlcView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:keepScreenOn="true"
+            android:visibility="gone" />
 
         <!-- طبقة لمس شفافة لضمان إظهار وإخفاء أزرار التحكم عند النقر على الفيديو -->
         <View
@@ -73,13 +80,30 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
-                    android:layout_marginEnd="8dp"
+                    android:layout_marginEnd="6dp"
                     android:layout_weight="1"
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="نجم الشاشات"
                     android:textColor="#FFFFFF"
                     android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/inlineBtnEngine"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:background="#44FFFFFF"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingStart="7dp"
+                    android:paddingTop="3dp"
+                    android:paddingEnd="7dp"
+                    android:paddingBottom="3dp"
+                    android:text="VLC"
+                    android:textColor="#FFFFFF"
+                    android:textSize="10sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -254,20 +278,42 @@
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
-            <Button
-                android:id="@+id/inlineBtnRetry"
+            <LinearLayout
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:backgroundTint="#E50914"
-                android:minHeight="0dp"
-                android:paddingStart="14dp"
-                android:paddingTop="4dp"
-                android:paddingEnd="14dp"
-                android:paddingBottom="4dp"
-                android:text="إعادة المحاولة"
-                android:textColor="#FFFFFF"
-                android:textSize="12sp" />
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/inlineBtnRetry"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:backgroundTint="#E50914"
+                    android:minHeight="0dp"
+                    android:paddingStart="12dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="4dp"
+                    android:text="إعادة المحاولة"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/inlineBtnSwitchEngine"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="8dp"
+                    android:backgroundTint="#29A1D9"
+                    android:minHeight="0dp"
+                    android:paddingStart="12dp"
+                    android:paddingTop="4dp"
+                    android:paddingEnd="12dp"
+                    android:paddingBottom="4dp"
+                    android:text="تبديل المشغل"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
 
     </FrameLayout>

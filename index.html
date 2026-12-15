@@ -2625,6 +2625,31 @@
           <svg class="player-check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
         </div>
       </div>
+
+      <div style="margin:14px 0 8px;font-size:13px;font-weight:700;color:rgba(255,255,255,0.65)" data-i18n="player_engine">محرك التشغيل</div>
+      <div class="player-options-list">
+        <div class="player-option-item player-engine-item" data-engine="auto" onclick="setPlayerEngine('auto')">
+          <div class="player-option-name">
+            <span style="color:#ff9800;font-weight:900">⚡</span>
+            <span data-i18n="engine_auto">تلقائي (LibVLC + ExoPlayer)</span>
+          </div>
+          <svg class="player-check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        </div>
+        <div class="player-option-item player-engine-item" data-engine="libvlc" onclick="setPlayerEngine('libvlc')">
+          <div class="player-option-name">
+            <span style="color:#ff6d00;font-weight:900">▶</span>
+            <span data-i18n="engine_vlc">VideoLAN LibVLC (موثوق)</span>
+          </div>
+          <svg class="player-check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        </div>
+        <div class="player-option-item player-engine-item" data-engine="exoplayer" onclick="setPlayerEngine('exoplayer')">
+          <div class="player-option-name">
+            <span style="color:#29a1d9;font-weight:900">▶</span>
+            <span data-i18n="engine_exo">Google ExoPlayer (Media3)</span>
+          </div>
+          <svg class="player-check-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -2871,7 +2896,8 @@
       yes: "نعم", no: "لا", matches: "مباريات",
       quality: "الجودة", auto: "تلقائي", back: "رجوع",
       theme: "الثيم", theme_default: "أساسي", theme_green: "أخضر", theme_gold: "ذهبي",
-      player: "المشغل", player_internal: "مشغل داخلي", player_external: "مشغل خارجي"
+      player: "المشغل", player_internal: "مشغل داخلي", player_external: "مشغل خارجي",
+      player_engine: "محرك التشغيل", engine_auto: "تلقائي (LibVLC + ExoPlayer)", engine_vlc: "VideoLAN LibVLC (موثوق)", engine_exo: "Google ExoPlayer (Media3)"
     },
     en: {
       channels: "Channels", schedule: "Schedule", news: "News", series: "Movies & Series",
@@ -2891,7 +2917,8 @@
       yes: "Yes", no: "No", matches: "Matches",
       quality: "Quality", auto: "Auto", back: "Back",
       theme: "Theme", theme_default: "Default", theme_green: "Green", theme_gold: "Gold",
-      player: "Player", player_internal: "Internal Player", player_external: "External Player"
+      player: "Player", player_internal: "Internal Player", player_external: "External Player",
+      player_engine: "Player Engine", engine_auto: "Auto (LibVLC + ExoPlayer)", engine_vlc: "VideoLAN LibVLC", engine_exo: "Google ExoPlayer (Media3)"
     },
     fa: {
       channels: "کانال‌ها", schedule: "برنامه", news: "اخبار", series: "سریال‌ها",
@@ -2911,7 +2938,8 @@
       yes: "بله", no: "خیر", matches: "مسابقات",
       quality: "کیفیت", auto: "خودکار", back: "بازگشت",
       theme: "تم", theme_default: "پیش‌فرض", theme_green: "سبز", theme_gold: "طلایی",
-      player: "پخش‌کننده", player_internal: "پخش‌کننده داخلی", player_external: "پخش‌کننده خارجی"
+      player: "پخش‌کننده", player_internal: "پخش‌کننده داخلی", player_external: "پخش‌کننده خارجی",
+      player_engine: "موتور پخش", engine_auto: "خودکار (LibVLC + ExoPlayer)", engine_vlc: "VideoLAN LibVLC", engine_exo: "Google ExoPlayer (Media3)"
     },
     ku: {
       channels: "کەناڵەکان", schedule: "خشتە", news: "هەواڵ", series: "زنجیرەکان",
@@ -2931,7 +2959,8 @@
       yes: "بەڵێ", no: "نەخێر", matches: "یارییەکان",
       quality: "کوالیتی", auto: "خۆکار", back: "گەڕانەوە",
       theme: "ڕووکار", theme_default: "بنەڕەتی", theme_green: "سەوز", theme_gold: "زەرد",
-      player: "پەخشەر", player_internal: "پەخشەری ناوەکی", player_external: "پەخشەری دەرەکی"
+      player: "پەخشەر", player_internal: "پەخشەری ناوەکی", player_external: "پەخشەری دەرەکی",
+      player_engine: "بزوێنەری پەخش", engine_auto: "خۆکار (LibVLC + ExoPlayer)", engine_vlc: "VideoLAN LibVLC", engine_exo: "Google ExoPlayer (Media3)"
     }
   };
 
@@ -3037,10 +3066,20 @@
   }
 
   let playerMode = localStorage.getItem('app_player_mode') || 'internal';
+  let playerEngine = localStorage.getItem('app_player_engine') || 'auto';
 
   function applyPlayerMode() {
-    document.querySelectorAll('.player-option-item').forEach(el => {
+    document.querySelectorAll('.player-option-item[data-player]').forEach(el => {
       el.classList.toggle('active', el.getAttribute('data-player') === playerMode);
+    });
+    if (window.AndroidPlayer && typeof window.AndroidPlayer.getEngine === 'function') {
+      try {
+        const nativeEng = window.AndroidPlayer.getEngine();
+        if (nativeEng) playerEngine = nativeEng;
+      } catch (e) {}
+    }
+    document.querySelectorAll('.player-engine-item[data-engine]').forEach(el => {
+      el.classList.toggle('active', el.getAttribute('data-engine') === playerEngine);
     });
   }
 
@@ -3051,7 +3090,21 @@
     closePlayerModal();
   }
 
+  function setPlayerEngine(engine) {
+    playerEngine = engine || 'auto';
+    localStorage.setItem('app_player_engine', playerEngine);
+    if (window.AndroidPlayer && typeof window.AndroidPlayer.setEngine === 'function') {
+      try { window.AndroidPlayer.setEngine(playerEngine); } catch (e) {}
+    }
+    if (window.__WebPreviewPlayer && typeof window.__WebPreviewPlayer.setEngine === 'function') {
+      window.__WebPreviewPlayer.setEngine(playerEngine);
+    }
+    applyPlayerMode();
+    closePlayerModal();
+  }
+
   function openPlayerModal() {
+    applyPlayerMode();
     document.getElementById('playerModalOverlay').classList.add('active');
   }
 
@@ -4260,7 +4313,7 @@
 
       const hint = document.createElement('div');
       hint.className = 'native-fallback-hint';
-      hint.textContent = 'يعمل التشغيل عبر مشغل أندرويد الأصلي المدمج (Google ExoPlayer / AndroidX Media3) داخل حزمة التطبيق android-player.';
+      hint.textContent = 'يعمل التشغيل عبر مشغلي أندرويد الأصليين (VideoLAN LibVLC + Google ExoPlayer) داخل حزمة التطبيق android-player.';
 
       card.appendChild(titleEl);
       card.appendChild(hint);

@@ -12,6 +12,9 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+-keep class org.videolan.** { *; }
+-keep interface org.videolan.** { *; }
+-dontwarn org.videolan.**
 -dontwarn androidx.media3.**
 -dontwarn okhttp3.**
 -dontwarn okio.**

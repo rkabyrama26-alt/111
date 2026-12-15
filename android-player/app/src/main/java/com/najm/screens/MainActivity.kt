@@ -37,6 +37,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import org.json.JSONArray
 import org.json.JSONObject
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -51,14 +53,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var inlineContainer: FrameLayout
     private lateinit var inlinePlayerView: PlayerView
+    private lateinit var inlineVlcView: VLCVideoLayout
     private lateinit var inlineTouchLayer: View
     private lateinit var inlineLoadingGroup: LinearLayout
     private lateinit var inlineStatusText: TextView
     private lateinit var inlineErrorOverlay: LinearLayout
     private lateinit var inlineErrorText: TextView
     private lateinit var inlineBtnRetry: Button
+    private lateinit var inlineBtnSwitchEngine: Button
     private lateinit var inlineOverlay: FrameLayout
     private lateinit var inlineTitle: TextView
+    private lateinit var inlineBtnEngine: TextView
     private lateinit var inlineLiveBadge: TextView
     private lateinit var inlineBtnMute: ImageButton
     private lateinit var inlineBtnPlayPause: ImageButton
@@ -69,6 +74,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var inlineTimeText: TextView
 
     private var inlinePlayer: ExoPlayer? = null
+    private var inlineVlcPlayer: MediaPlayer? = null
+    private var vlcViewsAttached: Boolean = false
+    private var currentEngine: VlcPlayerEngine.EngineMode = VlcPlayerEngine.EngineMode.LIBVLC
+    private var triedCrossEngineFallback: Boolean = false
+    private var vlcIsPlayingState: Boolean = false
+
     private var inlineUrl: String = ""
     private var inlineTitleText: String = "نجم الشاشات"
     private var inlineIsLive: Boolean = true
@@ -92,7 +103,7 @@ class MainActivity : AppCompatActivity() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val hideOverlayRunnable = Runnable {
-        if (inlinePlayer?.isPlaying == true && inlineLoadingGroup.visibility != View.VISIBLE) {
+        if (isCurrentEnginePlaying() && inlineLoadingGroup.visibility != View.VISIBLE) {
             inlineOverlay.visibility = View.GONE
         }
     }
@@ -115,18 +126,23 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        currentEngine = VlcPlayerEngine.initialEngineForMode(VlcPlayerEngine.getPreferredMode(this))
+
         rootContainer = findViewById(R.id.rootContainer)
         webView = findViewById(R.id.mainWebView)
         inlineContainer = findViewById(R.id.inlinePlayerContainer)
         inlinePlayerView = findViewById(R.id.inlinePlayerView)
+        inlineVlcView = findViewById(R.id.inlineVlcView)
         inlineTouchLayer = findViewById(R.id.inlineTouchLayer)
         inlineLoadingGroup = findViewById(R.id.inlineLoadingGroup)
         inlineStatusText = findViewById(R.id.inlineStatusText)
         inlineErrorOverlay = findViewById(R.id.inlineErrorOverlay)
         inlineErrorText = findViewById(R.id.inlineErrorText)
         inlineBtnRetry = findViewById(R.id.inlineBtnRetry)
+        inlineBtnSwitchEngine = findViewById(R.id.inlineBtnSwitchEngine)
         inlineOverlay = findViewById(R.id.inlineOverlay)
         inlineTitle = findViewById(R.id.inlineTitle)
+        inlineBtnEngine = findViewById(R.id.inlineBtnEngine)
         inlineLiveBadge = findViewById(R.id.inlineLiveBadge)
         inlineBtnMute = findViewById(R.id.inlineBtnMute)
         inlineBtnPlayPause = findViewById(R.id.inlineBtnPlayPause)
@@ -137,6 +153,7 @@ class MainActivity : AppCompatActivity() {
         inlineTimeText = findViewById(R.id.inlineTimeText)
 
         setupInlineOverlayControls()
+        updateEngineBadgeText()
         registerNetworkWatcher()
 
         webView.settings.apply {
@@ -191,7 +208,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // ربط جسر المشغل الأصلي (Google ExoPlayer / AndroidX Media3) مع واجهة HTML/JS
+        // ربط جسر المشغل الأصلي المزدوج (VideoLAN LibVLC + Google ExoPlayer / Media3) مع واجهة HTML/JS
         webView.addJavascriptInterface(AndroidPlayerBridge(), "AndroidPlayer")
         webView.loadUrl("file:///android_asset/index.html")
 
@@ -232,6 +249,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isCurrentEnginePlaying(): Boolean {
+        return if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+            vlcIsPlayingState || inlineVlcPlayer?.isPlaying == true
+        } else {
+            inlinePlayer?.isPlaying == true
+        }
+    }
+
+    private fun updateEngineBadgeText() {
+        val isVlc = currentEngine == VlcPlayerEngine.EngineMode.LIBVLC
+        inlineBtnEngine.text = if (isVlc) "VLC" else "EXO"
+        inlineBtnSwitchEngine.text = if (isVlc) "تشغيل بـ ExoPlayer" else "تشغيل بـ VLC"
+    }
+
     private fun toggleInlineOverlay() {
         if (inlineOverlay.visibility == View.VISIBLE) {
             inlineOverlay.visibility = View.GONE
@@ -255,12 +286,31 @@ class MainActivity : AppCompatActivity() {
             closeInlineFromNative()
         }
 
+        inlineBtnEngine.setOnClickListener {
+            val next = if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                VlcPlayerEngine.EngineMode.EXOPLAYER
+            } else {
+                VlcPlayerEngine.EngineMode.LIBVLC
+            }
+            switchInlineEngine(next, persistChoice = true)
+        }
+
+        inlineBtnSwitchEngine.setOnClickListener {
+            val next = if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                VlcPlayerEngine.EngineMode.EXOPLAYER
+            } else {
+                VlcPlayerEngine.EngineMode.LIBVLC
+            }
+            switchInlineEngine(next, persistChoice = false)
+        }
+
         inlineBtnRetry.setOnClickListener {
             if (inlineUrl.isNotEmpty()) {
                 reconnectAttempts = 0
                 triedHlsFallback = false
                 triedAltUrl = false
                 triedAltUa = false
+                triedCrossEngineFallback = false
                 activeOverrideUa = null
                 waitingForNetworkRestore = false
                 loadStreamIntoInlinePlayer(inlineUrl, inlineIsLive, forceHls = false, isReconnect = false)
@@ -269,49 +319,63 @@ class MainActivity : AppCompatActivity() {
 
         inlineBtnMute.setOnClickListener {
             inlineMuted = !inlineMuted
-            inlinePlayer?.volume = if (inlineMuted) 0f else inlineVolume
+            applyCurrentVolume()
             updateMuteIcon()
             showInlineOverlayTemporarily()
         }
 
         inlineBtnPlayPause.setOnClickListener {
-            val exo = inlinePlayer ?: return@setOnClickListener
-            if (exo.isPlaying) {
-                exo.pause()
+            if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                val vlc = inlineVlcPlayer ?: return@setOnClickListener
+                if (vlc.isPlaying) {
+                    vlc.pause()
+                    vlcIsPlayingState = false
+                } else {
+                    vlc.play()
+                    vlcIsPlayingState = true
+                }
+                updatePlayPauseIcon(vlcIsPlayingState)
             } else {
-                exo.play()
+                val exo = inlinePlayer ?: return@setOnClickListener
+                if (exo.isPlaying) exo.pause() else exo.play()
+                updatePlayPauseIcon(exo.isPlaying)
             }
-            updatePlayPauseIcon(exo.isPlaying)
             showInlineOverlayTemporarily()
         }
 
         inlineBtnRew.setOnClickListener {
-            val exo = inlinePlayer ?: return@setOnClickListener
-            if (!inlineIsLive) {
+            if (inlineIsLive) return@setOnClickListener
+            if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                val vlc = inlineVlcPlayer ?: return@setOnClickListener
+                vlc.time = (vlc.time - 10_000L).coerceAtLeast(0L)
+            } else {
+                val exo = inlinePlayer ?: return@setOnClickListener
                 exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L))
-                updateVodProgressUi()
-                showInlineOverlayTemporarily()
             }
+            updateVodProgressUi()
+            showInlineOverlayTemporarily()
         }
 
         inlineBtnFwd.setOnClickListener {
-            val exo = inlinePlayer ?: return@setOnClickListener
-            if (!inlineIsLive) {
+            if (inlineIsLive) return@setOnClickListener
+            if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                val vlc = inlineVlcPlayer ?: return@setOnClickListener
+                val dur = vlc.length
+                val target = vlc.time + 10_000L
+                vlc.time = if (dur > 0) target.coerceAtMost(dur) else target
+            } else {
+                val exo = inlinePlayer ?: return@setOnClickListener
                 val dur = exo.duration
                 val target = exo.currentPosition + 10_000L
                 exo.seekTo(if (dur > 0) target.coerceAtMost(dur) else target)
-                updateVodProgressUi()
-                showInlineOverlayTemporarily()
             }
+            updateVodProgressUi()
+            showInlineOverlayTemporarily()
         }
 
         findViewById<ImageButton>(R.id.inlineBtnStretch).setOnClickListener {
             inlineStretched = !inlineStretched
-            inlinePlayerView.resizeMode = if (inlineStretched) {
-                AspectRatioFrameLayout.RESIZE_MODE_FILL
-            } else {
-                AspectRatioFrameLayout.RESIZE_MODE_FIT
-            }
+            applyStretchMode()
             showInlineOverlayTemporarily()
         }
 
@@ -322,16 +386,23 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<ImageButton>(R.id.inlineBtnFullscreen).setOnClickListener {
             if (inlineUrl.isNotEmpty()) {
-                inlinePlayer?.pause()
-                startActivity(PlayerActivity.createIntent(this, inlineUrl, inlineTitleText, inlineIsLive))
+                pauseBothEngines()
+                startActivity(
+                    PlayerActivity.createIntent(
+                        this,
+                        inlineUrl,
+                        inlineTitleText,
+                        inlineIsLive,
+                        currentEngine.id
+                    )
+                )
             }
         }
 
         inlineSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (!fromUser) return
-                val exo = inlinePlayer ?: return
-                val dur = exo.duration
+                val dur = getCurrentDurationMs()
                 if (dur > 0) {
                     val target = (dur * progress) / 1000L
                     inlineTimeText.text = "${formatMs(target)} / ${formatMs(dur)}"
@@ -344,15 +415,97 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                val exo = inlinePlayer
-                val dur = exo?.duration ?: 0L
-                if (exo != null && dur > 0 && seekBar != null) {
-                    exo.seekTo((dur * seekBar.progress) / 1000L)
+                val dur = getCurrentDurationMs()
+                if (dur > 0 && seekBar != null) {
+                    seekCurrentEngineToMs((dur * seekBar.progress) / 1000L)
                 }
                 isSeekingVod = false
                 showInlineOverlayTemporarily()
             }
         })
+    }
+
+    private fun switchInlineEngine(target: VlcPlayerEngine.EngineMode, persistChoice: Boolean = false) {
+        currentEngine = if (target == VlcPlayerEngine.EngineMode.AUTO) {
+            VlcPlayerEngine.initialEngineForMode(target)
+        } else {
+            target
+        }
+        if (persistChoice) {
+            VlcPlayerEngine.setPreferredMode(this, currentEngine.id)
+        }
+        updateEngineBadgeText()
+        if (inlineContainer.visibility == View.VISIBLE && inlineUrl.isNotEmpty()) {
+            reconnectAttempts = 0
+            triedHlsFallback = false
+            triedAltUrl = false
+            triedAltUa = false
+            activeOverrideUa = null
+            waitingForNetworkRestore = false
+            inlineStatusText.visibility = View.VISIBLE
+            inlineStatusText.text = if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                "تشغيل عبر LibVLC..."
+            } else {
+                "تشغيل عبر ExoPlayer..."
+            }
+            loadStreamIntoInlinePlayer(inlineUrl, inlineIsLive, forceHls = false, isReconnect = true)
+        }
+    }
+
+    private fun applyCurrentVolume() {
+        val vol = if (inlineMuted) 0f else inlineVolume
+        inlinePlayer?.volume = vol
+        try {
+            inlineVlcPlayer?.volume = (vol * 100f).toInt().coerceIn(0, 100)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun applyStretchMode() {
+        inlinePlayerView.resizeMode = if (inlineStretched) {
+            AspectRatioFrameLayout.RESIZE_MODE_FILL
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        try {
+            inlineVlcPlayer?.videoScale = if (inlineStretched) {
+                MediaPlayer.ScaleType.SURFACE_FILL
+            } else {
+                MediaPlayer.ScaleType.SURFACE_BEST_FIT
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun getCurrentDurationMs(): Long {
+        return if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+            inlineVlcPlayer?.length ?: 0L
+        } else {
+            inlinePlayer?.duration ?: 0L
+        }
+    }
+
+    private fun getCurrentPositionMs(): Long {
+        return if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+            inlineVlcPlayer?.time ?: 0L
+        } else {
+            inlinePlayer?.currentPosition ?: 0L
+        }
+    }
+
+    private fun seekCurrentEngineToMs(posMs: Long) {
+        val safe = posMs.coerceAtLeast(0L)
+        if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+            inlineVlcPlayer?.time = safe
+        } else {
+            inlinePlayer?.seekTo(safe)
+        }
+    }
+
+    private fun pauseBothEngines() {
+        try { inlinePlayer?.pause() } catch (_: Throwable) {}
+        try { inlineVlcPlayer?.pause() } catch (_: Throwable) {}
+        vlcIsPlayingState = false
     }
 
     private fun formatMs(ms: Long): String {
@@ -365,10 +518,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateVodProgressUi() {
-        val exo = inlinePlayer ?: return
         if (inlineIsLive || isSeekingVod) return
-        val dur = exo.duration
-        val pos = exo.currentPosition
+        val dur = getCurrentDurationMs()
+        val pos = getCurrentPositionMs()
         if (dur > 0) {
             inlineSeekBar.progress = ((pos * 1000L) / dur).toInt().coerceIn(0, 1000)
             inlineTimeText.text = "${formatMs(pos)} / ${formatMs(dur)}"
@@ -409,6 +561,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showInlineQualityDialog() {
+        if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+            val vlc = inlineVlcPlayer ?: return
+            val tracks = vlc.videoTracks?.filter { it.id != -1 }.orEmpty()
+            if (tracks.isEmpty()) {
+                Toast.makeText(this, "جودة تلقائية فقط", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val currentId = vlc.videoTrack
+            val labels = tracks.map { it.name.ifBlank { "مسار ${it.id}" } }.toTypedArray()
+            val checked = tracks.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
+            AlertDialog.Builder(this)
+                .setTitle("اختر الجودة (VLC)")
+                .setSingleChoiceItems(labels, checked) { dialog, which ->
+                    tracks.getOrNull(which)?.let { vlc.setVideoTrack(it.id) }
+                    dialog.dismiss()
+                }
+                .show()
+            return
+        }
+
         val exo = inlinePlayer ?: return
         val videoGroups = exo.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
         if (videoGroups.isEmpty()) {
@@ -448,7 +620,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         AlertDialog.Builder(this)
-            .setTitle("اختر الجودة")
+            .setTitle("اختر الجودة (ExoPlayer)")
             .setSingleChoiceItems(labels.toTypedArray(), checkedIndex) { dialog, which ->
                 actions.getOrNull(which)?.invoke()
                 dialog.dismiss()
@@ -460,16 +632,21 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             Log.d(TAG, "startOrSwitchInline url=$url title=$title isLive=$isLive bounds=($x,$y,$w,$h)")
             inlineUrl = url
+            inlineIsLive = isLive
             inlineTitleText = title.ifBlank { "نجم الشاشات" }
             inlineTitle.text = inlineTitleText
             inlineLiveBadge.visibility = if (isLive) View.VISIBLE else View.GONE
             inlineSeekRow.visibility = if (isLive) View.GONE else View.VISIBLE
             inlinePlayerView.useController = false
 
+            currentEngine = VlcPlayerEngine.initialEngineForMode(VlcPlayerEngine.getPreferredMode(this))
+            updateEngineBadgeText()
+
             reconnectAttempts = 0
             triedHlsFallback = false
             triedAltUrl = false
             triedAltUa = false
+            triedCrossEngineFallback = false
             activeOverrideUa = null
             waitingForNetworkRestore = false
             inlineContainer.removeCallbacks(reconnectRunnable)
@@ -477,7 +654,6 @@ class MainActivity : AppCompatActivity() {
             updateInlineLayout(x, y, w, h)
             inlineContainer.visibility = View.VISIBLE
             inlineContainer.bringToFront()
-            inlinePlayerView.onResume()
             showInlineOverlayTemporarily()
             loadStreamIntoInlinePlayer(url, isLive, forceHls = false, isReconnect = false)
         }
@@ -486,6 +662,7 @@ class MainActivity : AppCompatActivity() {
     private fun attachPlayerListener(exo: ExoPlayer) {
         exo.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (currentEngine != VlcPlayerEngine.EngineMode.EXOPLAYER) return
                 updatePlayPauseIcon(isPlaying)
                 if (!isPlaying && inlineContainer.visibility == View.VISIBLE) {
                     inlineOverlay.removeCallbacks(hideOverlayRunnable)
@@ -493,18 +670,20 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                Log.d(TAG, "Inline onVideoSizeChanged: ${videoSize.width}x${videoSize.height}")
+                Log.d(TAG, "Exo Inline onVideoSizeChanged: ${videoSize.width}x${videoSize.height}")
             }
 
             override fun onRenderedFirstFrame() {
-                Log.d(TAG, "Inline onRenderedFirstFrame for $inlineUrl")
+                if (currentEngine != VlcPlayerEngine.EngineMode.EXOPLAYER) return
+                Log.d(TAG, "Exo Inline onRenderedFirstFrame for $inlineUrl")
                 inlineLoadingGroup.visibility = View.GONE
                 inlineStatusText.visibility = View.GONE
                 inlineErrorOverlay.visibility = View.GONE
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                Log.d(TAG, "Inline playbackState=$playbackState url=$inlineUrl")
+                if (currentEngine != VlcPlayerEngine.EngineMode.EXOPLAYER) return
+                Log.d(TAG, "Exo Inline playbackState=$playbackState url=$inlineUrl")
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         inlineErrorOverlay.visibility = View.GONE
@@ -525,17 +704,125 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (currentEngine != VlcPlayerEngine.EngineMode.EXOPLAYER) return
                 handleInlinePlaybackError(exo, error)
             }
         })
     }
 
+    private fun ensureInlineVlcPlayer(): MediaPlayer {
+        inlineVlcPlayer?.let { return it }
+        val vlc = VlcPlayerEngine.createMediaPlayer(this)
+        val seqSnapshot = { inlineSessionSeq }
+        vlc.setEventListener { event ->
+            val capturedSeq = seqSnapshot()
+            runOnUiThread {
+                if (currentEngine != VlcPlayerEngine.EngineMode.LIBVLC || capturedSeq != inlineSessionSeq) {
+                    return@runOnUiThread
+                }
+                when (event.type) {
+                    MediaPlayer.Event.Opening -> {
+                        inlineErrorOverlay.visibility = View.GONE
+                        inlineLoadingGroup.visibility = View.VISIBLE
+                    }
+                    MediaPlayer.Event.Buffering -> {
+                        if (event.buffering >= 100f) {
+                            inlineLoadingGroup.visibility = View.GONE
+                        } else if (!vlcIsPlayingState) {
+                            inlineLoadingGroup.visibility = View.VISIBLE
+                        }
+                    }
+                    MediaPlayer.Event.Vout -> {
+                        if (event.voutCount > 0) {
+                            reconnectAttempts = 0
+                            waitingForNetworkRestore = false
+                            inlineLoadingGroup.visibility = View.GONE
+                            inlineStatusText.visibility = View.GONE
+                            inlineErrorOverlay.visibility = View.GONE
+                            applyCurrentVolume()
+                            applyStretchMode()
+                            webView.evaluateJavascript("window.__onNativePlayerReady && window.__onNativePlayerReady();", null)
+                        }
+                    }
+                    MediaPlayer.Event.Playing -> {
+                        vlcIsPlayingState = true
+                        reconnectAttempts = 0
+                        waitingForNetworkRestore = false
+                        inlineLoadingGroup.visibility = View.GONE
+                        inlineStatusText.visibility = View.GONE
+                        inlineErrorOverlay.visibility = View.GONE
+                        updatePlayPauseIcon(true)
+                        applyCurrentVolume()
+                        applyStretchMode()
+                        webView.evaluateJavascript("window.__onNativePlayerReady && window.__onNativePlayerReady();", null)
+                    }
+                    MediaPlayer.Event.Paused -> {
+                        vlcIsPlayingState = false
+                        updatePlayPauseIcon(false)
+                    }
+                    MediaPlayer.Event.Stopped -> {
+                        vlcIsPlayingState = false
+                        inlineLoadingGroup.visibility = View.GONE
+                        updatePlayPauseIcon(false)
+                    }
+                    MediaPlayer.Event.EndReached -> {
+                        vlcIsPlayingState = false
+                        inlineLoadingGroup.visibility = View.GONE
+                        if (inlineIsLive && inlineContainer.visibility == View.VISIBLE && inlineUrl.isNotEmpty()) {
+                            scheduleReconnect("انتهت الجلسة - إعادة الاتصال...")
+                        }
+                    }
+                    MediaPlayer.Event.EncounteredError -> {
+                        vlcIsPlayingState = false
+                        handleInlineVlcError()
+                    }
+                }
+            }
+        }
+        inlineVlcPlayer = vlc
+        return vlc
+    }
+
     private fun loadStreamIntoInlinePlayer(url: String, isLive: Boolean, forceHls: Boolean, isReconnect: Boolean) {
         val seq = ++inlineSessionSeq
+        inlineIsLive = isLive
         inlineErrorOverlay.visibility = View.GONE
         inlineLoadingGroup.visibility = View.VISIBLE
-        inlineStatusText.visibility = if (isReconnect) View.VISIBLE else View.GONE
-        inlineStatusText.text = "جاري إعادة الاتصال..."
+        if (!isReconnect) {
+            inlineStatusText.visibility = View.GONE
+        }
+        updateEngineBadgeText()
+        updateMuteIcon()
+        updatePlayPauseIcon(true)
+
+        if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+            inlinePlayerView.onPause()
+            inlinePlayer?.stop()
+            inlinePlayer?.clearMediaItems()
+            inlinePlayerView.visibility = View.GONE
+            inlineVlcView.visibility = View.VISIBLE
+
+            val vlc = ensureInlineVlcPlayer()
+            if (!vlcViewsAttached) {
+                vlc.attachViews(inlineVlcView, null, false, true)
+                vlcViewsAttached = true
+            }
+            vlcIsPlayingState = false
+            applyCurrentVolume()
+            applyStretchMode()
+            VlcPlayerEngine.playStream(this, vlc, url, isLive, activeOverrideUa)
+            return
+        }
+
+        // Google ExoPlayer (Media3)
+        try { inlineVlcPlayer?.stop() } catch (_: Throwable) {}
+        if (vlcViewsAttached) {
+            try { inlineVlcPlayer?.detachViews() } catch (_: Throwable) {}
+            vlcViewsAttached = false
+        }
+        inlineVlcView.visibility = View.GONE
+        inlinePlayerView.visibility = View.VISIBLE
+        inlinePlayerView.onResume()
 
         val existing = inlinePlayer
         val exo = if (existing != null && inlineIsLive == isLive) {
@@ -545,7 +832,6 @@ class MainActivity : AppCompatActivity() {
             existing
         } else {
             existing?.release()
-            inlineIsLive = isLive
             FastPlayerEngine.buildPlayer(this, isLive).also { newExo ->
                 inlinePlayer = newExo
                 inlinePlayerView.player = newExo
@@ -553,9 +839,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        exo.volume = if (inlineMuted) 0f else inlineVolume
-        updateMuteIcon()
-        updatePlayPauseIcon(true)
+        applyCurrentVolume()
+        applyStretchMode()
 
         if (forceHls) {
             activeKind = FastPlayerEngine.StreamKind.HLS
@@ -579,7 +864,9 @@ class MainActivity : AppCompatActivity() {
             Thread {
                 val detected = FastPlayerEngine.resolveStreamKindBlocking(url)
                 runOnUiThread {
-                    if (seq != inlineSessionSeq || inlinePlayer !== exo) return@runOnUiThread
+                    if (seq != inlineSessionSeq || inlinePlayer !== exo || currentEngine != VlcPlayerEngine.EngineMode.EXOPLAYER) {
+                        return@runOnUiThread
+                    }
                     activeKind = detected
                     val source = FastPlayerEngine.buildMediaSource(this, url, isLive, detected, activeOverrideUa)
                     exo.setMediaSource(source)
@@ -588,6 +875,60 @@ class MainActivity : AppCompatActivity() {
                 }
             }.start()
         }
+    }
+
+    private fun scheduleReconnect(message: String) {
+        val delay = FastPlayerEngine.reconnectDelayMs(reconnectAttempts)
+        reconnectAttempts++
+        inlineLoadingGroup.visibility = View.VISIBLE
+        inlineStatusText.visibility = View.VISIBLE
+        inlineStatusText.text = message
+        inlineContainer.removeCallbacks(reconnectRunnable)
+        inlineContainer.postDelayed(reconnectRunnable, delay)
+    }
+
+    private fun handleInlineVlcError() {
+        val altUrl = FastPlayerEngine.buildAlternateXtreamUrl(inlineUrl)
+        val pref = VlcPlayerEngine.getPreferredMode(this)
+        Log.e(TAG, "LibVLC EncounteredError url=$inlineUrl triedUa=$triedAltUa triedAltUrl=$triedAltUrl pref=$pref")
+
+        if (!triedAltUa) {
+            triedAltUa = true
+            activeOverrideUa = FastPlayerEngine.FALLBACK_USER_AGENT
+            inlineStatusText.visibility = View.VISIBLE
+            inlineStatusText.text = "تبديل وضع التوافق..."
+            loadStreamIntoInlinePlayer(inlineUrl, inlineIsLive, forceHls = false, isReconnect = true)
+            return
+        }
+        if (!triedAltUrl && altUrl != null) {
+            triedAltUrl = true
+            inlineUrl = altUrl
+            reconnectAttempts = 0
+            inlineStatusText.visibility = View.VISIBLE
+            inlineStatusText.text = "تجربة المسار البديل..."
+            loadStreamIntoInlinePlayer(altUrl, inlineIsLive, forceHls = false, isReconnect = true)
+            return
+        }
+        if (pref == VlcPlayerEngine.EngineMode.AUTO && !triedCrossEngineFallback) {
+            triedCrossEngineFallback = true
+            inlineStatusText.visibility = View.VISIBLE
+            inlineStatusText.text = "التبديل التلقائي إلى ExoPlayer..."
+            switchInlineEngine(VlcPlayerEngine.EngineMode.EXOPLAYER, persistChoice = false)
+            return
+        }
+        if (reconnectAttempts < FastPlayerEngine.MAX_AUTO_RECONNECTS) {
+            scheduleReconnect("انقطع البث - إعادة الاتصال (${reconnectAttempts + 1}/${FastPlayerEngine.MAX_AUTO_RECONNECTS})...")
+            return
+        }
+
+        waitingForNetworkRestore = true
+        inlineOverlay.visibility = View.GONE
+        inlineLoadingGroup.visibility = View.GONE
+        inlineStatusText.visibility = View.GONE
+        inlineErrorText.text = "تعذّر تشغيل البث (VLC)"
+        inlineErrorOverlay.visibility = View.VISIBLE
+        inlineErrorOverlay.bringToFront()
+        webView.evaluateJavascript("window.__onNativePlayerError && window.__onNativePlayerError();", null)
     }
 
     private fun handleInlinePlaybackError(exo: ExoPlayer, error: PlaybackException) {
@@ -628,20 +969,22 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             FastPlayerEngine.RecoveryAction.RECONNECT -> {
-                val delay = FastPlayerEngine.reconnectDelayMs(reconnectAttempts)
-                reconnectAttempts++
-                inlineLoadingGroup.visibility = View.VISIBLE
-                inlineStatusText.visibility = View.VISIBLE
-                inlineStatusText.text = "انقطع البث - إعادة الاتصال (${reconnectAttempts}/${FastPlayerEngine.MAX_AUTO_RECONNECTS})..."
-                inlineContainer.removeCallbacks(reconnectRunnable)
-                inlineContainer.postDelayed(reconnectRunnable, delay)
+                scheduleReconnect("انقطع البث - إعادة الاتصال (${reconnectAttempts + 1}/${FastPlayerEngine.MAX_AUTO_RECONNECTS})...")
             }
             FastPlayerEngine.RecoveryAction.FATAL -> {
+                val pref = VlcPlayerEngine.getPreferredMode(this)
+                if (pref == VlcPlayerEngine.EngineMode.AUTO && !triedCrossEngineFallback) {
+                    triedCrossEngineFallback = true
+                    inlineStatusText.visibility = View.VISIBLE
+                    inlineStatusText.text = "التبديل التلقائي إلى LibVLC..."
+                    switchInlineEngine(VlcPlayerEngine.EngineMode.LIBVLC, persistChoice = false)
+                    return
+                }
                 waitingForNetworkRestore = true
                 inlineOverlay.visibility = View.GONE
                 inlineLoadingGroup.visibility = View.GONE
                 inlineStatusText.visibility = View.GONE
-                inlineErrorText.text = "تعذّر تشغيل البث"
+                inlineErrorText.text = "تعذّر تشغيل البث (ExoPlayer)"
                 inlineErrorOverlay.visibility = View.VISIBLE
                 inlineErrorOverlay.bringToFront()
                 webView.evaluateJavascript("window.__onNativePlayerError && window.__onNativePlayerError();", null)
@@ -681,13 +1024,21 @@ class MainActivity : AppCompatActivity() {
             inlineLoadingGroup.visibility = View.GONE
             inlineStatusText.visibility = View.GONE
             inlinePlayerView.onPause()
+            inlinePlayer?.stop()
+            inlinePlayer?.clearMediaItems()
+            try { inlineVlcPlayer?.stop() } catch (_: Throwable) {}
+            if (vlcViewsAttached) {
+                try { inlineVlcPlayer?.detachViews() } catch (_: Throwable) {}
+                vlcViewsAttached = false
+            }
+            vlcIsPlayingState = false
+            inlineVlcView.visibility = View.GONE
+            inlinePlayerView.visibility = View.GONE
             inlineContainer.visibility = View.GONE
             inlineSeekBar.progress = 0
             inlineTimeText.text = "00:00 / 00:00"
             waitingForNetworkRestore = false
             reconnectAttempts = 0
-            inlinePlayer?.stop()
-            inlinePlayer?.clearMediaItems()
             inlineUrl = ""
         }
     }
@@ -698,18 +1049,42 @@ class MainActivity : AppCompatActivity() {
         fun isReady(): Boolean = true
 
         @JavascriptInterface
+        fun setEngine(mode: String?) {
+            val pref = VlcPlayerEngine.setPreferredMode(this@MainActivity, mode)
+            runOnUiThread {
+                val targetEngine = VlcPlayerEngine.initialEngineForMode(pref)
+                if (inlineContainer.visibility == View.VISIBLE && inlineUrl.isNotEmpty() && currentEngine != targetEngine) {
+                    triedCrossEngineFallback = false
+                    switchInlineEngine(targetEngine, persistChoice = false)
+                } else {
+                    currentEngine = targetEngine
+                    updateEngineBadgeText()
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getEngine(): String = VlcPlayerEngine.getPreferredMode(this@MainActivity).id
+
+        @JavascriptInterface
+        fun switchEngine(mode: String?) {
+            setEngine(mode)
+        }
+
+        @JavascriptInterface
         fun openPlayer(url: String?, title: String?, isLive: Boolean) {
             val cleanUrl = url?.trim().orEmpty()
             Log.d(TAG, "Bridge.openPlayer url=$cleanUrl title=$title isLive=$isLive")
             if (!FastPlayerEngine.isAllowedStreamUrl(cleanUrl)) return
             runOnUiThread {
-                inlinePlayer?.pause()
+                pauseBothEngines()
                 startActivity(
                     PlayerActivity.createIntent(
                         this@MainActivity,
                         cleanUrl,
                         title?.takeIf { it.isNotBlank() } ?: "نجم الشاشات",
-                        isLive
+                        isLive,
+                        VlcPlayerEngine.getPreferredMode(this@MainActivity).id
                     )
                 )
             }
@@ -747,20 +1122,25 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun pauseInline() {
-            runOnUiThread { inlinePlayer?.pause() }
+            runOnUiThread { pauseBothEngines() }
         }
 
         @JavascriptInterface
         fun resumeInline() {
-            runOnUiThread { inlinePlayer?.play() }
+            runOnUiThread {
+                if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                    inlineVlcPlayer?.play()
+                } else {
+                    inlinePlayer?.play()
+                }
+            }
         }
 
         @JavascriptInterface
         fun seekTo(positionMs: Long) {
             runOnUiThread {
-                val exo = inlinePlayer ?: return@runOnUiThread
                 if (!inlineIsLive) {
-                    exo.seekTo(positionMs.coerceAtLeast(0L))
+                    seekCurrentEngineToMs(positionMs)
                 }
             }
         }
@@ -768,9 +1148,8 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun seekBy(deltaMs: Long) {
             runOnUiThread {
-                val exo = inlinePlayer ?: return@runOnUiThread
                 if (!inlineIsLive) {
-                    exo.seekTo((exo.currentPosition + deltaMs).coerceAtLeast(0L))
+                    seekCurrentEngineToMs(getCurrentPositionMs() + deltaMs)
                 }
             }
         }
@@ -783,6 +1162,7 @@ class MainActivity : AppCompatActivity() {
                     triedHlsFallback = false
                     triedAltUrl = false
                     triedAltUa = false
+                    triedCrossEngineFallback = false
                     activeOverrideUa = null
                     loadStreamIntoInlinePlayer(inlineUrl, inlineIsLive, forceHls = false, isReconnect = false)
                 }
@@ -793,7 +1173,7 @@ class MainActivity : AppCompatActivity() {
         fun setMuted(muted: Boolean) {
             runOnUiThread {
                 inlineMuted = muted
-                inlinePlayer?.volume = if (muted) 0f else inlineVolume
+                applyCurrentVolume()
                 updateMuteIcon()
             }
         }
@@ -804,7 +1184,7 @@ class MainActivity : AppCompatActivity() {
                 val v = volume.coerceIn(0f, 1f)
                 inlineVolume = if (v > 0f) v else inlineVolume
                 inlineMuted = (v == 0f)
-                inlinePlayer?.volume = v
+                applyCurrentVolume()
                 updateMuteIcon()
             }
         }
@@ -813,33 +1193,41 @@ class MainActivity : AppCompatActivity() {
         fun toggleStretch(stretched: Boolean) {
             runOnUiThread {
                 inlineStretched = stretched
-                inlinePlayerView.resizeMode = if (stretched) {
-                    AspectRatioFrameLayout.RESIZE_MODE_FILL
-                } else {
-                    AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
+                applyStretchMode()
             }
         }
 
         @JavascriptInterface
         fun getQualities(): String {
             val arr = JSONArray()
-            val exo = inlinePlayer ?: return "[]"
             val latch = CountDownLatch(1)
             runOnUiThread {
                 try {
-                    exo.currentTracks.groups
-                        .filter { it.type == C.TRACK_TYPE_VIDEO }
-                        .forEach { group ->
-                            for (i in 0 until group.length) {
-                                if (!group.isTrackSupported(i)) continue
-                                val f = group.getTrackFormat(i)
+                    if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                        inlineVlcPlayer?.videoTracks
+                            ?.filter { it.id != -1 }
+                            ?.forEach { t ->
                                 arr.put(JSONObject().apply {
-                                    put("height", f.height)
-                                    put("bitrate", f.bitrate)
+                                    put("id", t.id)
+                                    put("label", t.name)
+                                    put("height", 0)
+                                    put("bitrate", 0)
                                 })
                             }
-                        }
+                    } else {
+                        inlinePlayer?.currentTracks?.groups
+                            ?.filter { it.type == C.TRACK_TYPE_VIDEO }
+                            ?.forEach { group ->
+                                for (i in 0 until group.length) {
+                                    if (!group.isTrackSupported(i)) continue
+                                    val f = group.getTrackFormat(i)
+                                    arr.put(JSONObject().apply {
+                                        put("height", f.height)
+                                        put("bitrate", f.bitrate)
+                                    })
+                                }
+                            }
+                    }
                 } finally {
                     latch.countDown()
                 }
@@ -851,6 +1239,13 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setQuality(index: Int) {
             runOnUiThread {
+                if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                    val tracks = inlineVlcPlayer?.videoTracks?.filter { it.id != -1 }.orEmpty()
+                    if (index in tracks.indices) {
+                        inlineVlcPlayer?.setVideoTrack(tracks[index].id)
+                    }
+                    return@runOnUiThread
+                }
                 val exo = inlinePlayer ?: return@runOnUiThread
                 if (index < 0) {
                     exo.trackSelectionParameters = exo.trackSelectionParameters
@@ -882,8 +1277,19 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (inlineContainer.visibility == View.VISIBLE && inlineUrl.isNotEmpty()) {
-            inlinePlayerView.onResume()
-            inlinePlayer?.play()
+            if (currentEngine == VlcPlayerEngine.EngineMode.LIBVLC) {
+                val vlc = inlineVlcPlayer
+                if (vlc != null) {
+                    if (!vlcViewsAttached) {
+                        vlc.attachViews(inlineVlcView, null, false, true)
+                        vlcViewsAttached = true
+                    }
+                    vlc.play()
+                }
+            } else {
+                inlinePlayerView.onResume()
+                inlinePlayer?.play()
+            }
         }
     }
 
@@ -892,7 +1298,7 @@ class MainActivity : AppCompatActivity() {
         inlineContainer.removeCallbacks(reconnectRunnable)
         inlineOverlay.removeCallbacks(progressUpdater)
         inlineOverlay.removeCallbacks(hideOverlayRunnable)
-        inlinePlayer?.pause()
+        pauseBothEngines()
         inlinePlayerView.onPause()
     }
 
@@ -908,6 +1314,14 @@ class MainActivity : AppCompatActivity() {
         inlineOverlay.removeCallbacks(hideOverlayRunnable)
         inlinePlayer?.release()
         inlinePlayer = null
+        try { inlineVlcPlayer?.stop() } catch (_: Throwable) {}
+        if (vlcViewsAttached) {
+            try { inlineVlcPlayer?.detachViews() } catch (_: Throwable) {}
+            vlcViewsAttached = false
+        }
+        try { inlineVlcPlayer?.release() } catch (_: Throwable) {}
+        inlineVlcPlayer = null
+        VlcPlayerEngine.releaseShared()
         FastPlayerEngine.clearTempMemory()
     }
 }

@@ -22,6 +22,22 @@
         app:surface_type="surface_view"
         app:use_controller="true" />
 
+    <org.videolan.libvlc.util.VLCVideoLayout
+        android:id="@+id/nativeVlcView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:keepScreenOn="true"
+        android:visibility="gone" />
+
+    <View
+        android:id="@+id/nativeVlcTouchLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/transparent"
+        android:clickable="true"
+        android:focusable="false"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/nativeLoadingGroup"
         android:layout_width="wrap_content"
@@ -76,17 +92,36 @@
             android:textSize="15sp"
             android:textStyle="bold" />
 
-        <Button
-            android:id="@+id/btnNativeRetry"
+        <LinearLayout
             android:layout_width="wrap_content"
-            android:layout_height="38dp"
+            android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:backgroundTint="#E50914"
-            android:paddingStart="18dp"
-            android:paddingEnd="18dp"
-            android:text="إعادة المحاولة"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp" />
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnNativeRetry"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:backgroundTint="#E50914"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:text="إعادة المحاولة"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnNativeSwitchEngine"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:layout_marginStart="10dp"
+                android:backgroundTint="#29A1D9"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp"
+                android:text="تبديل المشغل"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- شريط التحكم العلوي بالعربية -->
@@ -117,13 +152,30 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
-            android:layout_marginEnd="10dp"
+            android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
             android:text="نجم الشاشات"
             android:textColor="#FFFFFF"
             android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnSwitchEngine"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:background="#44FFFFFF"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingStart="10dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="4dp"
+            android:text="VLC"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <TextView
@@ -178,6 +230,76 @@
             android:src="@android:drawable/ic_menu_gallery"
             app:tint="#FFFFFF" />
 
+    </LinearLayout>
+
+    <!-- شريط التحكم السفلي لمحرك LibVLC -->
+    <LinearLayout
+        android:id="@+id/nativeVlcBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#99000000"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="10dp"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/btnVlcPlayPause"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="تشغيل أو إيقاف"
+            android:src="@android:drawable/ic_media_pause"
+            app:tint="#FFFFFF" />
+
+        <ImageButton
+            android:id="@+id/btnVlcMute"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="الصوت"
+            android:src="@android:drawable/ic_lock_silent_mode_off"
+            app:tint="#FFFFFF" />
+
+        <ImageButton
+            android:id="@+id/btnVlcRew"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="تأخير 10 ثواني"
+            android:src="@android:drawable/ic_media_rew"
+            app:tint="#FFFFFF" />
+
+        <SeekBar
+            android:id="@+id/vlcSeekBar"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:max="1000"
+            android:progressTint="#FF3B3B"
+            android:thumbTint="#FFFFFF" />
+
+        <ImageButton
+            android:id="@+id/btnVlcFwd"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="تقديم 10 ثواني"
+            android:src="@android:drawable/ic_media_ff"
+            app:tint="#FFFFFF" />
+
+        <TextView
+            android:id="@+id/tvVlcTime"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="00:00 / 00:00"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp" />
     </LinearLayout>
 
     <!-- مؤشر السطوع والصوت السريع عند السحب -->

@@ -38,6 +38,12 @@ android {
     buildFeatures {
         viewBinding = true
     }
+
+    packaging {
+        jniLibs {
+            pickFirsts += listOf("**/libc++_shared.so")
+        }
+    }
 }
 
 dependencies {
@@ -50,7 +56,7 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Jetpack Media3 (ExoPlayer) - جميع صيغ البث والملفات
+    // Jetpack Media3 (ExoPlayer) - محرك تشغيل أساسي
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
@@ -60,6 +66,9 @@ dependencies {
     implementation("androidx.media3:media3-datasource-rtmp:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
+
+    // VideoLAN LibVLC - محرك تشغيل حقيقي شامل (FFmpeg + MediaCodec لـ H265/TS/HLS/MKV/RTSP/RTMP)
+    implementation("org.videolan.android:libvlc-all:3.6.5")
 
     // OkHttp للاتصال السريع وتجمع الاتصالات (Connection Pool)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
